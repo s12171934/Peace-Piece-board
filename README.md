@@ -42,3 +42,4 @@ GitHub에서 그림과 세부 설계를 함께 보려면 아래 Markdown 원문�
 | [셸 아키텍처](docs/architecture.md) | 셸 공용 데이터와 저장 수명, 모듈 등록·설치·활성화, 실행 구조와 Rust trait의 관계 |
 | [모듈 등록 계약](docs/module-contract.md) | 호출 인터페이스, 활성화와 해제, 명령과 비동기 결과의 처리 순서 |
 | [공통 디자인](docs/design-system.md) | 공용 창과 보조 패널의 배치, 공용 컴포넌트, 포커스와 접근성 규칙 |
+| [아이폰 보드와 피스 설계](docs/ios-piece-design.md) | 웹 피스 설치와 버전 관리, 네이티브 UI·기능, App Store 심사 범위 |
