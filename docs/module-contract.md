@@ -1,14 +1,12 @@
-# mac-module-shell 모듈 등록 계약
+# peace piece 모듈 등록 계약
 
-> **등록하면 마켓플레이스에, 설치하면 홈과 설정에 나타난다.** 활성화하면 명령을 사용할 수 있고, 사이드바 항목을 선언한 모듈만 메뉴에 추가된다.
+> **등록하면 보드의 둘러보기에, 설치하면 홈과 설정에 나타난다.** 활성화하면 명령을 사용할 수 있고, 사이드바 항목을 선언한 모듈은 사이드바에 추가된다.
 
 [셸 아키텍처](architecture.md) · [공통 디자인](design-system.md) · [사이드바와 설정](#사이드바와-설정) · [수명 주기](#수명-주기) · [명령 전달](#명령-전달) · [화면 갱신](#화면-갱신) · [구현 통과 기준](#구현-통과-기준)
 
 ## 현재 동작과 통합 범위
 
-**현재 셸**은 SwiftUI와 AppKit으로 만든 프로토타입이다. `prototype/Sources/ShellStore.swift`의 `ShellModule.allCases`가 내장 카탈로그다. `ShellStore`는 화면 선택과 초안을 메모리에 두고, 설치·활성 상태와 셸·모듈 설정값을 로컬에 저장한다. 저장 기록이 없을 때 씬은 활성, 받아쓰기는 미설치로 시작한다. 이는 초기 예시이며 새로 설치하는 모듈은 항상 비활성이다.
-
-`prototype/Sources/ShellApp.swift`는 씬 편집기와 받아쓰기 툴바를 그린다. 초안은 앱을 다시 실행하면 복원되지 않는다. 녹음 타이머와 텍스트 입력 창은 시뮬레이션이며 실제 녹음이나 전송은 없다. 아래 표는 장기 통합의 출발점인 두 **독립 앱**을 다룬다.
+**현재 셸**은 SwiftUI와 AppKit으로 만든 보드다. 등록 모듈은 0개다. `ShellStore`는 현재 화면을 메모리에 두고 사이드바 순서, 화면 모드, 밝기별 색상을 로컬에 저장한다. 아래 표는 장기 통합 후보인 두 **독립 앱**을 다룬다.
 
 | 독립 프로토타입에서 확인한 코드 | 통합할 때 바뀌는 부분 |
 | --- | --- |
@@ -162,7 +160,7 @@ pub enum SurfaceKind { Content, Panel }
 
 **메뉴 순서** — 홈·마켓플레이스·설정은 항상 존재한다. 셸은 이 세 고정 항목의 키와 모듈 항목의 키(`ModuleId`)를 구분해 한 목록에 저장한다. 복원할 때 알 수 없는 키와 중복을 제거하고 누락된 키를 뒤에 붙인다. 기본 설정에서 보이는 두 항목을 옮기면 전체 목록에서 두 위치만 맞바꾼다. 숨은 항목은 자리를 유지해 재활성화하면 원래 위치에 나타난다.
 
-**명령과 탐색** — Swift의 `menuPage`에 대응하는 `menu_entry`는 본문으로 이동하는 선언이다. `Binding::Menu(Command)`는 앱 메뉴에 명령을 제공하며 선택하면 `Source::Menu`로 전달된다. 툴바 버튼은 `Binding::Toolbar(Command)`와 `Source::Toolbar`로 연결하는 안을 제안한다. 두 명령 연결 모두 사이드바 항목을 만들지 않는다.
+**명령과 탐색** — `menu_entry`는 사이드바에서 모듈 본문으로 이동할 때 사용하는 선언이다. `Binding::Menu(Command)`는 앱 메뉴에 명령을 제공하며 선택하면 `Source::Menu`로 전달된다. 툴바 버튼은 `Binding::Toolbar(Command)`와 `Source::Toolbar`로 연결하는 안을 제안한다. 두 명령 연결 모두 사이드바 항목을 만들지 않는다.
 
 **모듈 설정** — `settings`는 모듈이 등록할 때 제공하는 필수 필드다. 셸은 선언 순서대로 행을 그리고, 행이 없어도 설치된 모듈의 탭을 유지한다. `Settings`는 같은 값을 읽고 쓰는 저장 통로다. 셸은 등록 ID로 `modules/<ModuleId>/` 범위를 정한다. 탭에서 편집할 때는 설치 여부와 선언된 키·형식을 확인해 이 범위에 직접 저장한다. `create`·`start`·`view_state`나 권한 요청이 필요 없다.
 
@@ -172,7 +170,7 @@ pub enum SurfaceKind { Content, Panel }
 
 ## 수명 주기
 
-저장할 때는 모듈별로 **미설치**, **설치 후 비활성**, **설치 후 활성**을 구분한다. Swift의 `ModuleInstallState`에서는 각각 `available`·`installed`·`active`다. Rust 셸이 실행 중에 관리하는 시작·정리·실패 상태와 `ActivationId`는 세션에만 유효하다.
+저장할 때는 모듈별로 **미설치**, **설치 후 비활성**, **설치 후 활성**을 구분한다. Rust 셸이 실행 중에 관리하는 시작·정리·실패 상태와 `ActivationId`는 세션에만 유효하다.
 
 ```mermaid
 stateDiagram-v2
@@ -324,12 +322,12 @@ sequenceDiagram
 
 ## 첫 두 모듈의 등록 예시
 
-다음은 Swift 프로토타입의 메뉴와 설정을 Rust 선언으로 옮긴 예다. 설정 탭은 설치 시점에 생기며, 아래 키는 각 등록 ID 안에서만 쓴다.
+다음은 씬과 받아쓰기를 연결할 때 사용할 Rust 선언 예다. 설정 탭은 설치 시점에 생기며, 아래 키는 각 등록 ID 안에서만 쓴다.
 
-| 모듈과 등록 ID | `menuPage` → `menu_entry` | 활성화 후 진입점 |
+| 모듈과 등록 ID | `menu_entry` | 활성화 후 진입점 |
 | --- | --- | --- |
-| 씬 · `mac-input-scenes` | `.scenes` → `Some(ModuleMenuSpec { surface: SurfaceId("main") })` | 사이드바 **씬**에서 공용 창의 `main` 본문을 연다. |
-| 받아쓰기 · `mac-dictation-toggle` | `nil` → `None` | 사이드바 항목 없이 툴바에서 녹음 시작·종료와 텍스트 입력을 선택한다. |
+| 씬 · `mac-input-scenes` | `Some(ModuleMenuSpec { surface: SurfaceId("main") })` | 사이드바 **씬**에서 공용 창의 `main` 본문을 연다. |
+| 받아쓰기 · `mac-dictation-toggle` | `None` | 사이드바 항목 없이 툴바에서 녹음 시작·종료와 텍스트 입력을 선택한다. |
 
 | 설정 탭 | `SettingSpec.key` | 표시명 | `Toggle` 기본값 |
 | --- | --- | --- | --- |

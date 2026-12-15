@@ -10,7 +10,7 @@ struct ShellApp: App {
     @LocalState private var systemScheme: ColorScheme?
 
     var body: some Scene {
-        Window("Mac Module Shell", id: "main") {
+        Window("보드", id: "main") {
             ShellView()
                 .environmentObject(store)
                 .preferredColorScheme(store.themeMode.colorScheme ?? systemScheme)
@@ -91,25 +91,6 @@ private extension View {
     }
 }
 
-private struct ActionStyle: ButtonStyle {
-    let swatch: Swatch
-
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .fontWeight(.medium)
-            .fixedSize()
-            .padding(.horizontal, 15)
-            .frame(minWidth: 68, minHeight: 31)
-            .foregroundStyle(swatch.ink)
-            .background(swatch.fill, in: Capsule())
-            .overlay {
-                Capsule().fill(swatch.ink.opacity(configuration.isPressed ? 0.15 : 0))
-            }
-            .overlay { Capsule().strokeBorder(swatch.ink.opacity(0.17)) }
-            .contentShape(Capsule())
-    }
-}
-
 private struct ShellView: View {
     @EnvironmentObject private var store: ShellStore
     @Environment(\.colorScheme) private var scheme
@@ -120,32 +101,20 @@ private struct ShellView: View {
         HStack(spacing: 0) {
             sidebar(colors)
             VStack(alignment: .leading, spacing: 20) {
-                HStack {
-                    Text(store.page.title).font(.largeTitle.bold())
-                    Spacer()
-                    if store.page == .settings {
-                        Picker("설정 항목", selection: $store.settingsModule) {
-                            Text("기본 설정").tag(ShellModule?.none)
-                            ForEach(store.installedModules) { module in
-                                Text(module.title).tag(Optional(module))
-                            }
-                        }
-                        .labelsHidden()
-                        .pickerStyle(.segmented)
-                        .environment(\.colorScheme, colors.background.ink == .black ? .light : .dark)
-                        .fixedSize()
-                    }
-                }
-                .padding(.horizontal, 30)
-                .padding(.top, 24)
+                Text(store.page == .settings ? "보드 설정" : store.page.title)
+                    .font(.largeTitle.bold())
+                    .padding(.horizontal, 30)
+                    .padding(.top, 24)
 
                 ScrollView {
                     VStack(alignment: .leading, spacing: 18) {
                         switch store.page {
-                        case .home: installedList(colors)
-                        case .marketplace: marketplace(colors)
-                        case .scenes: SceneEditor(colors: colors)
-                        case .settings: ShellSettings(variant: variant, colors: colors)
+                        case .home:
+                            Text("설치한 피스가 없습니다.").panel(colors)
+                        case .marketplace:
+                            Text("등록된 피스가 없습니다.").panel(colors)
+                        case .settings:
+                            ShellSettings(variant: variant, colors: colors)
                         }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -157,16 +126,11 @@ private struct ShellView: View {
             .foregroundStyle(colors.background.ink)
             .background(colors.background.fill)
         }
-        .toolbar {
-            if store.moduleState(.dictation) == .active {
-                DictationTools(showTimer: store.showRecordingTimer)
-            }
-        }
     }
 
     private func sidebar(_ colors: ShellColors) -> some View {
         VStack(alignment: .leading, spacing: 5) {
-            ForEach(store.visibleMenu) { page in
+            ForEach(store.menuOrder) { page in
                 let selected = page == store.page
                 Button {
                     store.page = page
@@ -193,82 +157,6 @@ private struct ShellView: View {
         .frame(width: 196)
         .background(colors.panel.fill)
         .overlay(alignment: .trailing) { colors.panel.ink.opacity(0.1).frame(width: 1) }
-    }
-
-    private func installedList(_ colors: ShellColors) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("설치된 모듈").font(.headline)
-            if store.installedModules.isEmpty {
-                Text("설치된 모듈이 없습니다.").panel(colors)
-            }
-            ForEach(store.installedModules) { module in
-                HStack(spacing: 14) {
-                    ModuleInfo(module: module, state: store.moduleState(module), colors: colors)
-                    Spacer()
-                    if let page = module.menuPage, store.visibleMenu.contains(page) {
-                        Button("열기") { store.page = page }
-                            .buttonStyle(ActionStyle(swatch: colors.accent))
-                    } else {
-                        Button("모듈 설정") {
-                            store.settingsModule = module
-                            store.page = .settings
-                        }
-                        .buttonStyle(ActionStyle(swatch: colors.background))
-                    }
-                }
-                .panel(colors)
-            }
-        }
-    }
-
-    private func marketplace(_ colors: ShellColors) -> some View {
-        ForEach(ShellModule.allCases) { module in
-            let state = store.moduleState(module)
-            VStack(alignment: .leading, spacing: 14) {
-                HStack(spacing: 12) {
-                    ModuleInfo(module: module, state: state, colors: colors)
-                    Spacer()
-                    if state == .available {
-                        Button("설치") { store.install(module) }
-                            .buttonStyle(ActionStyle(swatch: colors.accent))
-                    } else {
-                        Button("삭제") { store.remove(module) }
-                            .buttonStyle(ActionStyle(swatch: colors.background))
-                            .help("모듈 설정은 다시 설치할 때 복원됩니다.")
-                        Button(state == .active ? "비활성화" : "활성화") {
-                            store.setActive(module, state != .active)
-                        }
-                        .buttonStyle(ActionStyle(swatch: state == .active ? colors.background : colors.accent))
-                    }
-                }
-                Text(module.summary)
-                Label(
-                    module.menuPage == nil ? "활성화하면 도구 막대에서 사용합니다." : "활성화하면 사이드바에 표시됩니다.",
-                    systemImage: module.menuPage == nil ? "menubar.rectangle" : "sidebar.left"
-                )
-                .font(.callout)
-            }
-            .panel(colors)
-        }
-    }
-}
-
-private struct ModuleInfo: View {
-    let module: ShellModule
-    let state: ModuleInstallState
-    let colors: ShellColors
-
-    var body: some View {
-        Image(systemName: module.systemImage)
-            .font(.system(size: 19, weight: .medium))
-            .frame(width: 42, height: 42)
-            .foregroundStyle(colors.accent.ink)
-            .background(colors.accent.fill, in: RoundedRectangle(cornerRadius: 11))
-            .accessibilityHidden(true)
-        VStack(alignment: .leading, spacing: 4) {
-            Text(module.title).font(.title3.weight(.semibold))
-            Text(state.title).font(.callout)
-        }
     }
 }
 
@@ -308,30 +196,8 @@ private struct ShellSettings: View {
     let colors: ShellColors
 
     var body: some View {
-        if let module = store.settingsModule {
-            VStack(alignment: .leading, spacing: 16) {
-                HStack {
-                    Label("\(module.title) 설정", systemImage: module.systemImage).font(.headline)
-                    Spacer()
-                    Text(store.moduleState(module).title)
-                }
-                switch module {
-                case .scenes:
-                    Toggle("초안과 상세 화면의 글자 크게 표시", isOn: $store.largeSceneText)
-                    Toggle("글자 수 표시", isOn: $store.showSceneCharacterCount)
-                case .dictation:
-                    Toggle("녹음 경과 시간 표시", isOn: $store.showRecordingTimer)
-                    Text("받아쓰기는 실제 녹음이나 전송 없이 동작하는 시뮬레이션입니다.")
-                        .font(.callout)
-                }
-            }
-            .toggleStyle(.switch)
-            .tint(colors.accent.fill)
-            .panel(colors)
-        } else {
-            theme
-            menuOrder
-        }
+        theme
+        menuOrder
     }
 
     private var theme: some View {
@@ -427,13 +293,13 @@ private struct ShellSettings: View {
 
     private var menuOrder: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("메뉴 순서").font(.headline).padding(.bottom, 4)
-            ForEach(store.visibleMenu) { page in
+            Text("사이드바 순서").font(.headline).padding(.bottom, 4)
+            ForEach(store.menuOrder) { page in
                 HStack(spacing: 10) {
                     Label(page.title, systemImage: page.systemImage)
                     Spacer()
-                    moveButton(page, by: -1).disabled(page == store.visibleMenu.first)
-                    moveButton(page, by: 1).disabled(page == store.visibleMenu.last)
+                    moveButton(page, by: -1).disabled(page == store.menuOrder.first)
+                    moveButton(page, by: 1).disabled(page == store.menuOrder.last)
                 }
             }
         }
@@ -453,117 +319,5 @@ private struct ShellSettings: View {
         .buttonStyle(.plain)
         .accessibilityLabel(description)
         .help(description)
-    }
-}
-
-private struct SceneEditor: View {
-    @EnvironmentObject private var store: ShellStore
-    @LocalState private var detail = false
-    let colors: ShellColors
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            HStack {
-                Text(detail ? "상세 · 초안 미리보기" : "초안").font(.headline)
-                Spacer()
-                if store.showSceneCharacterCount {
-                    Text("\(store.sceneDraft.count)자").monospacedDigit()
-                }
-            }
-            Group {
-                if detail {
-                    Text(store.sceneDraft.isEmpty ? "아직 작성한 초안이 없습니다." : store.sceneDraft)
-                        .textSelection(.enabled)
-                        .frame(maxWidth: .infinity, minHeight: 240, alignment: .topLeading)
-                } else {
-                    TextEditor(text: $store.sceneDraft)
-                        .accessibilityLabel("초안")
-                        .scrollContentBackground(.hidden)
-                        .frame(height: 240)
-                }
-            }
-            .font(.system(size: store.largeSceneText ? 20 : 16))
-            .foregroundStyle(colors.background.ink)
-            .tint(colors.background.ink)
-            .padding(12)
-            .background(colors.background.fill, in: RoundedRectangle(cornerRadius: 10))
-            HStack {
-                Button("씬 설정") {
-                    store.settingsModule = .scenes
-                    store.page = .settings
-                }
-                .buttonStyle(ActionStyle(swatch: colors.background))
-                Spacer()
-                Button(detail ? "초안 편집" : "상세 보기") { detail.toggle() }
-                    .buttonStyle(ActionStyle(swatch: colors.accent))
-            }
-        }
-        .panel(colors)
-    }
-}
-
-private struct DictationTools: ToolbarContent {
-    let showTimer: Bool
-    @LocalState private var started: Date?
-    @LocalState private var enteringText = false
-
-    var body: some ToolbarContent {
-        ToolbarItem(placement: .primaryAction) {
-            HStack(spacing: 5) {
-                Text(started == nil ? "받아쓰기 · 시뮬레이션" : "녹음 중 · 시뮬레이션")
-                if showTimer, let started {
-                    Text(started, style: .timer).monospacedDigit()
-                }
-            }
-            .font(.callout)
-            .fixedSize()
-            .allowsHitTesting(false)
-        }
-        ToolbarItem(placement: .primaryAction) {
-            Button {
-                started = started == nil ? Date() : nil
-            } label: {
-                Label(started == nil ? "녹음 시작" : "녹음 종료",
-                      systemImage: started == nil ? "record.circle" : "stop.circle")
-            }
-            .labelStyle(.titleAndIcon)
-        }
-        ToolbarItem(placement: .primaryAction) {
-            Button {
-                started = nil
-                enteringText = true
-            } label: {
-                Label("텍스트 입력", systemImage: "keyboard")
-            }
-            .labelStyle(.titleAndIcon)
-            .sheet(isPresented: $enteringText) { DictationInput() }
-        }
-    }
-}
-
-private struct DictationInput: View {
-    @Environment(\.dismiss) private var dismiss
-    @LocalState private var text = ""
-    @FocusState private var editing: Bool
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Text("받아쓰기 · 텍스트 입력").font(.title2.bold())
-            TextField("한 줄을 입력하세요.", text: $text)
-                .textFieldStyle(.roundedBorder)
-                .focused($editing)
-            Text("시뮬레이션이므로 입력한 내용은 저장하거나 전송하지 않습니다.")
-                .font(.callout)
-            HStack {
-                Spacer()
-                Button("취소") { dismiss() }.keyboardShortcut(.cancelAction)
-                Button("입력 완료") { dismiss() }
-                    .keyboardShortcut(.defaultAction)
-                    .disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-            }
-        }
-        .padding(24)
-        .frame(width: 424)
-        .onAppear { editing = true }
     }
 }

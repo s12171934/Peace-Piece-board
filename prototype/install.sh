@@ -14,9 +14,9 @@ version=$(sw_vers -productVersion)
 xcrun --sdk macosx --find swiftc >/dev/null 2>&1 || fail 'Xcode 또는 Command Line Tools를 설치해 주세요.'
 
 root=$(CDPATH= cd -- "$(dirname "$0")" && pwd -P)
-app='Mac Module Shell.app'
+executable='piece'
+app="$executable.app"
 identifier='dev.macmoduleshell.prototype'
-executable='MacModuleShell'
 target="$HOME/Applications/$app"
 
 check_metadata() {
@@ -36,7 +36,7 @@ check_bundle() {
 check_target() {
     check_bundle "$target" || fail "기존 항목이 이 프로토타입인지 확인할 수 없어 그대로 둡니다. $target"
     if pgrep -u "$(id -u)" -x "$executable" >/dev/null; then
-        fail '실행 중인 Mac Module Shell을 종료한 뒤 다시 설치해 주세요.'
+        fail "실행 중인 $executable 앱을 종료한 뒤 다시 설치해 주세요."
     fi
 }
 
@@ -53,14 +53,15 @@ shopt -s nullglob
 sources=("$root"/Sources/*.swift)
 (( ${#sources[@]} )) || fail 'prototype/Sources에 Swift 소스가 없습니다.'
 
-work=$(mktemp -d "${TMPDIR:-/tmp}/mac-module-shell.XXXXXXXX") || fail '임시 빌드 폴더를 만들 수 없습니다.'
+work=$(mktemp -d "${TMPDIR:-/tmp}/piece.XXXXXXXX") || fail '임시 빌드 폴더를 만들 수 없습니다.'
 trap 'rm -r "$work"' EXIT
 staged="$work/$app"
 binary="$staged/Contents/MacOS/$executable"
-mkdir -p "$staged/Contents/MacOS"
+mkdir -p "$staged/Contents/MacOS" "$staged/Contents/Resources"
 cp "$root/Info.plist" "$staged/Contents/Info.plist"
+cp "$root/Resources/AppIcon.icns" "$staged/Contents/Resources/"
 
-printf 'Mac Module Shell을 빌드합니다.\n'
+printf '%s 앱을 빌드합니다.\n' "$executable"
 xcrun --sdk macosx swiftc -parse-as-library -target arm64-apple-macosx14.0 \
     -module-name "$executable" -framework AppKit -framework SwiftUI \
     "${sources[@]}" -o "$binary" || fail 'Swift 빌드에 실패했습니다. 위의 컴파일러 메시지를 확인해 주세요.'

@@ -2,16 +2,15 @@ import Combine
 import Foundation
 
 enum ShellPage: String, Codable, CaseIterable, Identifiable {
-    case home, marketplace, settings, scenes
+    case home, marketplace, settings
 
     var id: String { rawValue }
 
     var title: String {
         switch self {
         case .home: "홈"
-        case .marketplace: "마켓플레이스"
+        case .marketplace: "둘러보기"
         case .settings: "설정"
-        case .scenes: "씬"
         }
     }
 
@@ -20,53 +19,6 @@ enum ShellPage: String, Codable, CaseIterable, Identifiable {
         case .home: "house"
         case .marketplace: "bag"
         case .settings: "gearshape"
-        case .scenes: "rectangle.on.rectangle"
-        }
-    }
-}
-
-enum ShellModule: String, Codable, CaseIterable, Identifiable {
-    case scenes, dictation
-
-    var id: String { rawValue }
-
-    var title: String {
-        switch self {
-        case .scenes: ShellPage.scenes.title
-        case .dictation: "받아쓰기"
-        }
-    }
-
-    var summary: String {
-        switch self {
-        case .scenes: "초안을 작성하고 화면을 오가며 이어서 편집합니다."
-        case .dictation: "실제 녹음이나 전송 없이 받아쓰기를 체험합니다."
-        }
-    }
-
-    var systemImage: String {
-        switch self {
-        case .scenes: ShellPage.scenes.systemImage
-        case .dictation: "waveform"
-        }
-    }
-
-    var menuPage: ShellPage? {
-        switch self {
-        case .scenes: .scenes
-        case .dictation: nil
-        }
-    }
-}
-
-enum ModuleInstallState: String, Codable {
-    case available, installed, active
-
-    var title: String {
-        switch self {
-        case .available: "미설치"
-        case .installed: "비활성"
-        case .active: "활성"
         }
     }
 }
@@ -174,65 +126,24 @@ final class ShellStore: ObservableObject {
     private enum Key {
         static let menuOrder = "shell.menuOrder"
         static let themeMode = "shell.themeMode"
-        static let largeSceneText = "scenes.largeText"
-        static let showSceneCharacterCount = "scenes.showCharacterCount"
-        static let showRecordingTimer = "dictation.showRecordingTimer"
 
-        static func state(_ module: ShellModule) -> String { "shell.state.\(module.rawValue)" }
         static func palette(_ variant: PaletteVariant) -> String { "shell.palette.\(variant.rawValue)" }
     }
 
     private let defaults: UserDefaults
-    @Published private var states: [ShellModule: ModuleInstallState]
-    @Published private var menuOrder: [ShellPage] {
+    @Published private(set) var menuOrder: [ShellPage] {
         didSet { defaults.set(menuOrder.map(\.rawValue), forKey: Key.menuOrder) }
     }
     @Published private var palettes: [PaletteVariant: ThemePalette]
 
-    // Navigation and draft text belong only to the current session.
-    @Published var page: ShellPage = .home {
-        didSet {
-            if !visibleMenu.contains(page) { page = .home }
-        }
-    }
-    @Published var settingsModule: ShellModule? {
-        didSet {
-            if let module = settingsModule, moduleState(module) == .available {
-                settingsModule = nil
-            }
-        }
-    }
-    @Published var sceneDraft = ""
+    @Published var page: ShellPage = .home
 
     @Published var themeMode: ThemeMode {
         didSet { defaults.set(themeMode.rawValue, forKey: Key.themeMode) }
     }
-    @Published var largeSceneText: Bool {
-        didSet { defaults.set(largeSceneText, forKey: Key.largeSceneText) }
-    }
-    @Published var showSceneCharacterCount: Bool {
-        didSet { defaults.set(showSceneCharacterCount, forKey: Key.showSceneCharacterCount) }
-    }
-    @Published var showRecordingTimer: Bool {
-        didSet { defaults.set(showRecordingTimer, forKey: Key.showRecordingTimer) }
-    }
-
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
         themeMode = defaults.string(forKey: Key.themeMode).flatMap(ThemeMode.init(rawValue:)) ?? .system
-        largeSceneText = defaults.object(forKey: Key.largeSceneText) as? Bool ?? false
-        showSceneCharacterCount = defaults.object(forKey: Key.showSceneCharacterCount) as? Bool ?? true
-        showRecordingTimer = defaults.object(forKey: Key.showRecordingTimer) as? Bool ?? true
-
-        var states: [ShellModule: ModuleInstallState] = [:]
-        for module in ShellModule.allCases {
-            if let saved = defaults.object(forKey: Key.state(module)) {
-                states[module] = (saved as? String).flatMap(ModuleInstallState.init(rawValue:)) ?? .available
-            } else {
-                states[module] = module == .scenes ? .active : .available
-            }
-        }
-        self.states = states
 
         // Keep known entries once, then append any pages missing from older settings.
         let saved = defaults.stringArray(forKey: Key.menuOrder) ?? []
@@ -250,53 +161,12 @@ final class ShellStore: ObservableObject {
         self.palettes = palettes
     }
 
-    var installedModules: [ShellModule] {
-        ShellModule.allCases.filter { moduleState($0) != .available }
-    }
-
-    var visibleMenu: [ShellPage] {
-        menuOrder.filter { page in
-            guard let owner = ShellModule.allCases.first(where: { $0.menuPage == page }) else { return true }
-            return moduleState(owner) == .active
-        }
-    }
-
-    func moduleState(_ module: ShellModule) -> ModuleInstallState {
-        states[module] ?? .available
-    }
-
-    func install(_ module: ShellModule) {
-        guard moduleState(module) == .available else { return }
-        update(module, to: .installed)
-    }
-
-    func setActive(_ module: ShellModule, _ active: Bool) {
-        guard moduleState(module) != .available else { return }
-        update(module, to: active ? .active : .installed)
-    }
-
-    func remove(_ module: ShellModule) {
-        update(module, to: .available)
-    }
-
-    private func update(_ module: ShellModule, to state: ModuleInstallState) {
-        guard moduleState(module) != state else { return }
-        if state != .active, module.menuPage == page { page = .home }
-        if state == .available, settingsModule == module { settingsModule = nil }
-        states[module] = state
-        defaults.set(state.rawValue, forKey: Key.state(module))
-    }
-
     func moveMenu(_ page: ShellPage, by offset: Int) {
-        // Swap visible rows in the full order so hidden modules retain their slots.
-        let visible = visibleMenu
         guard offset == -1 || offset == 1,
-              let row = visible.firstIndex(of: page),
-              visible.indices.contains(row + offset),
               let source = menuOrder.firstIndex(of: page),
-              let destination = menuOrder.firstIndex(of: visible[row + offset])
+              menuOrder.indices.contains(source + offset)
         else { return }
-        menuOrder.swapAt(source, destination)
+        menuOrder.swapAt(source, source + offset)
     }
 
     func palette(_ variant: PaletteVariant) -> ThemePalette {

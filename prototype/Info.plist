@@ -5,15 +5,17 @@
     <key>CFBundleDevelopmentRegion</key>
     <string>ko</string>
     <key>CFBundleDisplayName</key>
-    <string>Mac Module Shell</string>
+    <string>peace piece</string>
     <key>CFBundleExecutable</key>
-    <string>MacModuleShell</string>
+    <string>piece</string>
+    <key>CFBundleIconFile</key>
+    <string>AppIcon.icns</string>
     <key>CFBundleIdentifier</key>
     <string>dev.macmoduleshell.prototype</string>
     <key>CFBundleInfoDictionaryVersion</key>
     <string>6.0</string>
     <key>CFBundleName</key>
-    <string>Mac Module Shell</string>
+    <string>peace piece</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
