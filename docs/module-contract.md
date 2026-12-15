@@ -17,11 +17,13 @@
   "schemaVersion": 1,
   "id": "example-piece",
   "title": "예시 피스",
-  "entryPoint": "Sources/ExamplePiece.swift"
+  "version": "0.0.1",
+  "entryPoint": "src/lib.rs",
+  "runtimeBuild": { "manifestPath": "Cargo.toml" }
 }
 ```
 
-`schemaVersion`은 선언 형식의 버전이다. 현재 지원 값은 `1`이다. `id`는 소문자 영문 또는 숫자로 시작하며 소문자 영문, 숫자, 점, 밑줄, 하이픈을 포함할 수 있다. 길이는 최대 128자다. `title`은 홈에 표시하는 이름이다. `entryPoint`는 저장소 루트 기준 상대 경로다.
+`schemaVersion`은 선언 형식의 버전이다. 현재 지원 값은 `1`이다. `id`는 소문자 영문 또는 숫자로 시작하며 소문자 영문, 숫자, 점, 밑줄, 하이픈을 포함할 수 있다. 길이는 최대 128자다. `title`은 홈에 표시하는 이름이다. `version`은 `0.0.0` 형식의 피스 버전이다. `entryPoint`와 `runtimeBuild.manifestPath`는 저장소 루트 기준 상대 경로다.
 
 #### 사이드바와 피스 설정
 
@@ -36,11 +38,11 @@
 
 `sidebar`를 선언한 설치 피스에만 **사이드바에 표시** 스위치가 생긴다. `icon`은 SF Symbols 이름이며 `visibleByDefault`의 기본값은 `true`다. 보드는 설치 피스의 `settings`를 **피스 설정**에 모아 표시한다. 각 스위치 값은 모듈 데이터 폴더의 `settings/modules/<id>/<key>`에 `true` 또는 `false`로 저장한다. 모듈의 설정 코드와 보드는 이 파일을 함께 사용한다.
 
-**검증**은 [원격 `HEAD`가 가리키는 브랜치](https://git-scm.com/docs/git-clone#Documentation/git-clone.txt---single-branch)의 커밋을 가져와 선언과 진입 파일을 검사한다. **설치** 시 기본 브랜치가 그 커밋을 계속 가리키는지 확인한다. 바뀌었으면 다시 검증해야 한다. 설치는 `source.tar`와 브랜치·커밋을 적은 `installation.json`을 `~/Library/Application Support/peace piece/Pieces/<id>/`에 저장한다.
+**검증**은 [원격 `HEAD`가 가리키는 브랜치](https://git-scm.com/docs/git-clone#Documentation/git-clone.txt---single-branch)의 커밋을 가져와 선언과 진입 파일, 런타임용 `Cargo.toml`을 검사한다. **설치** 시 기본 브랜치가 그 커밋을 계속 가리키는지 확인한다. 셸은 소스를 임시 폴더에 풀어 Cargo의 `cdylib` 선언과 `Cargo.lock`을 확인하고, `cargo check --locked`를 통과한 소스를 `cargo build --locked --release`로 빌드한다. 성공한 실행 파일에 로컬 서명을 적용하고 공용 런타임 심볼을 확인한 뒤 설치를 완료한다. [Cargo 코드 검사](https://doc.rust-lang.org/cargo/commands/cargo-check.html) · [Cargo 빌드](https://doc.rust-lang.org/cargo/commands/cargo-build.html)
 
 #### 업데이트와 설치 해제
 
-**업데이트 확인**은 [Git 원격 참조 조회](https://git-scm.com/docs/git-ls-remote)로 기본 브랜치와 커밋을 설치 기록과 비교한다. **업데이트**는 확인한 커밋의 피스 ID와 새 패키지를 검증한 뒤 설치 폴더를 교체한다. 현재 피스에 실행 파일이 있으면 새 버전에도 서명과 실행 인터페이스를 확인할 수 있는 실행 파일이 필요하다. 업데이트에 실패하면 기존 설치를 유지한다.
+**업데이트 확인**은 원격 기본 브랜치의 `piece.json`에서 버전을 읽는다. 세 숫자를 앞에서부터 비교해 원격 버전이 더 높을 때만 업데이트할 수 있다. 이전 버전의 설치 기록과 소스에 모두 버전이 비어 있으면 `0.0.0`을 기준으로 삼는다. **업데이트**는 검증한 커밋의 소스를 다시 확인하고 빌드한 뒤 설치 폴더를 교체한다. 검증 또는 빌드가 실패하면 기존 설치를 유지한다.
 
 **피스 자동 업데이트**는 앱을 열 때와 실행 중 1시간마다 같은 절차를 수행한다. 사용 중인 피스는 닫힌 뒤 적용한다. **설치 해제**는 설치 패키지를 제거하며 별도 데이터 폴더의 설정과 작업 데이터를 보존한다. 설치 상태가 없는 피스는 **등록 해제**로 둘러보기에서 뺄 수 있다.
 
@@ -48,7 +50,7 @@
 
 ### 피스 실행 인터페이스
 
-모듈이 Apple Silicon용 macOS 동적 라이브러리를 패키지에 포함할 때 `piece.json`의 선택 필드 `runtimeArtifact`에 해당 `.dylib` 파일의 상대 경로를 지정한다. 보드는 검증한 커밋에서 해당 파일을 꺼내 피스 설치 폴더 아래 `runtime/<commit>/piece-runtime.dylib`에 보관한다. 이미 설치한 커밋에도 같은 위치에 그 버전과 호환되는 실행 파일을 제공할 수 있다.
+모듈 저장소는 런타임 소스, Cargo 선언, 잠금 파일을 관리한다. `runtimeBuild.manifestPath`는 Apple Silicon용 macOS `cdylib`를 선언한 `Cargo.toml`을 가리킨다. 보드는 빌드한 실행 파일을 `~/Library/Application Support/peace piece/Pieces/<id>/runtime/<commit>/piece-runtime.dylib`에, 검증된 소스는 같은 설치 폴더의 `source.tar`에 저장한다. 홈에서 피스를 열 때는 설치한 커밋의 실행 파일을 장착한다.
 
 ```c
 #include <stdint.h>

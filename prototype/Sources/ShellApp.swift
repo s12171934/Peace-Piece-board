@@ -159,18 +159,19 @@ private struct ShellView: View {
                             Text("설치한 피스가 없습니다.").panel(colors)
                         } else {
                             ForEach(store.installedPieces) { piece in
-                                    VStack(alignment: .leading, spacing: 10) {
-                                        HStack {
-                                            VStack(alignment: .leading, spacing: 4) {
-                                                Text(piece.revision.manifest.title).font(.headline)
-                                                Text("\(piece.revision.branch) · \(piece.revision.commit.prefix(7))").font(.callout)
-                                            }
-                                            Spacer()
-                                            Button("열기") { openPiece(piece) }
-                                                .disabled(!store.isEnabled(piece) || store.pieceUpdates[piece.id]?.changesInstallation == true)
-                                                .accessibilityLabel("\(piece.revision.manifest.title) 열기")
+                                VStack(alignment: .leading, spacing: 10) {
+                                    HStack {
+                                        VStack(alignment: .leading, spacing: 4) {
+                                            Text(piece.revision.manifest.title).font(.headline)
+                                            Text("\(piece.revision.manifest.versionLabel) · \(piece.revision.branch) · \(piece.revision.commit.prefix(7))")
+                                                .font(.callout)
+                                        }
+                                        Spacer()
+                                        Button("열기") { openPiece(piece) }
+                                            .disabled(!store.isEnabled(piece) || store.pieceUpdates[piece.id]?.changesInstallation == true)
+                                            .accessibilityLabel("\(piece.revision.manifest.title) 열기")
                                     }
-                                        PieceManagementActions(piece: piece)
+                                    PieceManagementActions(piece: piece)
                                 }
                                 .panel(colors)
                             }
@@ -288,24 +289,34 @@ private struct PieceManagementActions: View {
         case .checking:
             ProgressView("업데이트 확인 중").controlSize(.small)
         case .current:
+            updateMessage("최신 상태")
+        case .noNewerVersion(let version):
+            updateMessage("기본 브랜치 버전 \(version) · 설치 버전 유지")
+        case .versionMissing:
+            updateMessage("기본 브랜치에 버전이 지정되지 않았습니다.")
+        case .sourceBuildMissing(let version):
+            updateMessage("새 버전 \(version) · 소스 빌드 선언이 필요합니다.")
+        case .available(let revision, let version):
             HStack {
-                Text("최신 상태").font(.callout)
-                checkButton
-            }
-        case .available(let head):
-            HStack {
-                Text("새 버전 · \(head.branch) · \(head.commit.prefix(7))").font(.callout)
+                Text("새 버전 \(version.description) · \(revision.branch)").font(.callout)
                 Button("업데이트") { Task { await store.updatePiece(piece) } }.buttonStyle(.borderedProminent)
                 checkButton
             }
         case .updating:
-            ProgressView("업데이트 중").controlSize(.small)
+            ProgressView("새 버전 검증 및 빌드 중").controlSize(.small)
         case .removing:
             ProgressView("설치 해제 중").controlSize(.small)
         case .failed(let message):
             Text(message).font(.callout)
             checkButton
         case nil:
+            checkButton
+        }
+    }
+
+    private func updateMessage(_ message: String) -> some View {
+        HStack {
+            Text(message).font(.callout)
             checkButton
         }
     }
@@ -432,7 +443,7 @@ private struct PieceCatalogRow: View {
             }
 
             if let installed = store.installedPieces.first(where: { $0.repositoryID == piece.id }) {
-                Text("설치됨 · \(installed.revision.manifest.title) · \(installed.revision.branch)").font(.callout)
+                Text("설치됨 · \(installed.revision.manifest.versionLabel) · \(installed.revision.branch)").font(.callout)
                 PieceManagementActions(piece: installed)
             } else {
                 switch store.pieceStatuses[piece.id] {
@@ -440,12 +451,12 @@ private struct PieceCatalogRow: View {
                     ProgressView("기본 브랜치 검증 중").controlSize(.small)
                 case .verified(let revision):
                     HStack {
-                        Text("검증 통과 · \(revision.manifest.title) · \(revision.branch)").font(.callout)
+                        Text("검증 통과 · \(revision.manifest.versionLabel) · \(revision.branch)").font(.callout)
                         Button("설치") { Task { await store.installPiece(piece) } }
                             .buttonStyle(.borderedProminent)
                     }
                 case .installing:
-                    ProgressView("설치 중").controlSize(.small)
+                    ProgressView("코드 검증 및 빌드 중").controlSize(.small)
                 case .failed(let message):
                     Text(message).font(.callout)
                     verifyButton("다시 검증")

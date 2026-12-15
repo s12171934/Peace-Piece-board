@@ -83,12 +83,13 @@ enum PieceInstallStatus {
 }
 
 enum PieceUpdateStatus {
-    case checking, current, available(PieceHead), updating, removing, failed(String)
+    case checking, current, noNewerVersion(PieceVersion), versionMissing, sourceBuildMissing(PieceVersion)
+    case available(PieceRevision, PieceVersion), updating, removing, failed(String)
 
     var isBusy: Bool {
         switch self {
         case .checking, .updating, .removing: true
-        case .current, .available, .failed: false
+        default: false
         }
     }
 
@@ -319,10 +320,26 @@ final class ShellStore: ObservableObject {
               let repository = repository(for: piece) else { return }
         pieceUpdates[piece.id] = .checking
         do {
-            let head = try await Task.detached(priority: .utility) { [installer] in
-                try installer.remoteHead(for: repository)
+            let candidate = try await Task.detached(priority: .utility) { [installer] () -> PieceRevision? in
+                guard try installer.remoteHead(for: repository) != piece.revision.head else { return nil }
+                return try installer.verify(repository, requiresBuild: false)
             }.value
-            pieceUpdates[piece.id] = head == piece.revision.head ? .current : .available(head)
+            guard let candidate else {
+                pieceUpdates[piece.id] = .current
+                return
+            }
+            guard candidate.manifest.id == piece.id else { throw PieceInstallError.updateIDChanged }
+            guard let version = candidate.manifest.version else {
+                pieceUpdates[piece.id] = .versionMissing
+                return
+            }
+            if version <= piece.updateBaseline {
+                pieceUpdates[piece.id] = .noNewerVersion(version)
+            } else if candidate.manifest.runtimeBuild == nil {
+                pieceUpdates[piece.id] = .sourceBuildMissing(version)
+            } else {
+                pieceUpdates[piece.id] = .available(candidate, version)
+            }
         } catch {
             pieceUpdates[piece.id] = .failed(error.localizedDescription)
         }
@@ -330,11 +347,11 @@ final class ShellStore: ObservableObject {
 
     func updatePiece(_ piece: InstalledPiece) async {
         guard installedPieces.contains(piece), activePieceID != piece.id,
-              case let .available(head)? = pieceUpdates[piece.id], let repository = repository(for: piece) else { return }
+              case let .available(revision, _)? = pieceUpdates[piece.id], let repository = repository(for: piece) else { return }
         pieceUpdates[piece.id] = .updating
         do {
             let replacement = try await Task.detached(priority: .userInitiated) { [installer] in
-                try installer.update(piece, from: repository, to: head)
+                try installer.update(piece, from: repository, verified: revision)
             }.value
             if let index = installedPieces.firstIndex(of: piece) {
                 pieceConfigurations[piece.id] = installer.configuration(for: replacement)
