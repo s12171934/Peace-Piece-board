@@ -23,6 +23,83 @@ enum ShellPage: String, Codable, CaseIterable, Identifiable {
     }
 }
 
+struct RegisteredPiece: Identifiable, Sendable {
+    let id: URL
+    let name: String
+    let repositoryURL: URL
+
+    init?(repositoryAddress: String) {
+        let address = repositoryAddress.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard var components = URLComponents(string: address),
+              let scheme = components.scheme?.lowercased(), scheme == "https" || scheme == "http",
+              let host = components.host?.lowercased(), !host.isEmpty,
+              components.user == nil, components.password == nil
+        else { return nil }
+
+        components.scheme = scheme
+        components.host = host
+        components.query = nil
+        components.fragment = nil
+        if (scheme == "https" && components.port == 443) || (scheme == "http" && components.port == 80) {
+            components.port = nil
+        }
+        var path = components.percentEncodedPath
+        while path.last == "/" { path.removeLast() }
+        components.percentEncodedPath = path
+
+        guard !path.isEmpty, let repositoryURL = components.url else { return nil }
+        let identity = repositoryURL.pathExtension == "git" ? repositoryURL.deletingPathExtension() : repositoryURL
+        let name = identity.lastPathComponent
+        guard !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              name != ".", name != "..", name != ".git"
+        else { return nil }
+
+        id = identity
+        self.name = name
+        self.repositoryURL = repositoryURL
+    }
+}
+
+enum PieceRegistrationError: LocalizedError {
+    case invalidAddress, alreadyRegistered
+
+    var errorDescription: String? {
+        switch self {
+        case .invalidAddress: "http:// 또는 https://로 시작하는 저장소 주소를 입력하세요."
+        case .alreadyRegistered: "이미 등록한 피스입니다."
+        }
+    }
+}
+
+enum PieceInstallStatus {
+    case verifying, verified(PieceRevision), installing, failed(String)
+
+    var isBusy: Bool {
+        switch self {
+        case .verifying, .installing: true
+        case .verified, .failed: false
+        }
+    }
+}
+
+enum PieceUpdateStatus {
+    case checking, current, available(PieceHead), updating, removing, failed(String)
+
+    var isBusy: Bool {
+        switch self {
+        case .checking, .updating, .removing: true
+        case .current, .available, .failed: false
+        }
+    }
+
+    var changesInstallation: Bool {
+        switch self {
+        case .updating, .removing: true
+        default: false
+        }
+    }
+}
+
 enum ThemeMode: String, Codable, CaseIterable, Identifiable {
     case system, light, dark
 
@@ -126,24 +203,59 @@ final class ShellStore: ObservableObject {
     private enum Key {
         static let menuOrder = "shell.menuOrder"
         static let themeMode = "shell.themeMode"
+        static let pieceRepositories = "shell.pieceRepositories"
+        static let pieceSidebarVisibility = "shell.pieceSidebarVisibility"
+        static let automaticPieceUpdates = "shell.automaticPieceUpdates"
+        static let pieceEnabled = "shell.pieceEnabled"
 
         static func palette(_ variant: PaletteVariant) -> String { "shell.palette.\(variant.rawValue)" }
     }
 
     private let defaults: UserDefaults
+    private let installer: PieceInstaller
     @Published private(set) var menuOrder: [ShellPage] {
         didSet { defaults.set(menuOrder.map(\.rawValue), forKey: Key.menuOrder) }
+    }
+    @Published private(set) var registeredPieces: [RegisteredPiece] {
+        didSet { defaults.set(registeredPieces.map(\.repositoryURL.absoluteString), forKey: Key.pieceRepositories) }
+    }
+    @Published private(set) var installedPieces: [InstalledPiece]
+    @Published private(set) var pieceStatuses: [URL: PieceInstallStatus] = [:]
+    @Published private(set) var pieceUpdates: [String: PieceUpdateStatus] = [:]
+    @Published private var pieceConfigurations: [String: PieceConfiguration]
+    @Published private var sidebarVisibility: [String: Bool] {
+        didSet { defaults.set(sidebarVisibility, forKey: Key.pieceSidebarVisibility) }
+    }
+    @Published private var pieceEnabled: [String: Bool] {
+        didSet { defaults.set(pieceEnabled, forKey: Key.pieceEnabled) }
     }
     @Published private var palettes: [PaletteVariant: ThemePalette]
 
     @Published var page: ShellPage = .home
+    private var activePieceID: String?
+
+    @Published var automaticPieceUpdates: Bool {
+        didSet { defaults.set(automaticPieceUpdates, forKey: Key.automaticPieceUpdates) }
+    }
 
     @Published var themeMode: ThemeMode {
         didSet { defaults.set(themeMode.rawValue, forKey: Key.themeMode) }
     }
-    init(defaults: UserDefaults = .standard) {
+
+    init(defaults: UserDefaults = .standard, installer: PieceInstaller = PieceInstaller()) {
         self.defaults = defaults
+        self.installer = installer
+        let pieces = installer.installedPieces()
+        installedPieces = pieces
+        pieceConfigurations = Dictionary(uniqueKeysWithValues: pieces.map { ($0.id, installer.configuration(for: $0)) })
+        sidebarVisibility = defaults.dictionary(forKey: Key.pieceSidebarVisibility)?.compactMapValues { $0 as? Bool } ?? [:]
+        pieceEnabled = defaults.dictionary(forKey: Key.pieceEnabled)?.compactMapValues { $0 as? Bool } ?? [:]
+        automaticPieceUpdates = defaults.bool(forKey: Key.automaticPieceUpdates)
         themeMode = defaults.string(forKey: Key.themeMode).flatMap(ThemeMode.init(rawValue:)) ?? .system
+        let savedRepositories = defaults.stringArray(forKey: Key.pieceRepositories) ?? []
+        var seenRepositories = Set<URL>()
+        registeredPieces = savedRepositories.compactMap(RegisteredPiece.init(repositoryAddress:))
+            .filter { seenRepositories.insert($0.id).inserted }
 
         // Keep known entries once, then append any pages missing from older settings.
         let saved = defaults.stringArray(forKey: Key.menuOrder) ?? []
@@ -159,6 +271,173 @@ final class ShellStore: ObservableObject {
             palettes[variant] = ThemePalette(variant: variant, overrides: saved.compactMapValues { $0 as? String })
         }
         self.palettes = palettes
+    }
+
+    func registerPiece(repositoryAddress: String) throws {
+        guard let piece = RegisteredPiece(repositoryAddress: repositoryAddress) else {
+            throw PieceRegistrationError.invalidAddress
+        }
+        guard !registeredPieces.contains(where: { $0.id == piece.id }) else {
+            throw PieceRegistrationError.alreadyRegistered
+        }
+        registeredPieces.insert(piece, at: 0)
+    }
+
+    func verifyPiece(_ piece: RegisteredPiece) async {
+        guard pieceStatuses[piece.id]?.isBusy != true,
+              !installedPieces.contains(where: { $0.repositoryID == piece.id }) else { return }
+        pieceStatuses[piece.id] = .verifying
+        do {
+            let revision = try await Task.detached(priority: .userInitiated) { [installer] in
+                try installer.verify(piece)
+            }.value
+            pieceStatuses[piece.id] = .verified(revision)
+        } catch {
+            pieceStatuses[piece.id] = .failed(error.localizedDescription)
+        }
+    }
+
+    func installPiece(_ piece: RegisteredPiece) async {
+        guard case let .verified(revision)? = pieceStatuses[piece.id] else { return }
+        pieceStatuses[piece.id] = .installing
+        do {
+            let installed = try await Task.detached(priority: .userInitiated) { [installer] in
+                try installer.install(piece, verified: revision)
+            }.value
+            pieceConfigurations[installed.id] = installer.configuration(for: installed)
+            pieceEnabled[installed.id] = false
+            installedPieces.append(installed)
+            installedPieces.sort { $0.id < $1.id }
+            pieceStatuses[piece.id] = nil
+        } catch {
+            pieceStatuses[piece.id] = .failed(error.localizedDescription)
+        }
+    }
+
+    func checkForUpdate(_ piece: InstalledPiece) async {
+        guard installedPieces.contains(piece), pieceUpdates[piece.id]?.isBusy != true,
+              let repository = repository(for: piece) else { return }
+        pieceUpdates[piece.id] = .checking
+        do {
+            let head = try await Task.detached(priority: .utility) { [installer] in
+                try installer.remoteHead(for: repository)
+            }.value
+            pieceUpdates[piece.id] = head == piece.revision.head ? .current : .available(head)
+        } catch {
+            pieceUpdates[piece.id] = .failed(error.localizedDescription)
+        }
+    }
+
+    func updatePiece(_ piece: InstalledPiece) async {
+        guard installedPieces.contains(piece), activePieceID != piece.id,
+              case let .available(head)? = pieceUpdates[piece.id], let repository = repository(for: piece) else { return }
+        pieceUpdates[piece.id] = .updating
+        do {
+            let replacement = try await Task.detached(priority: .userInitiated) { [installer] in
+                try installer.update(piece, from: repository, to: head)
+            }.value
+            if let index = installedPieces.firstIndex(of: piece) {
+                pieceConfigurations[piece.id] = installer.configuration(for: replacement)
+                installedPieces[index] = replacement
+            }
+            pieceUpdates[piece.id] = .current
+        } catch {
+            pieceUpdates[piece.id] = .failed(error.localizedDescription)
+        }
+    }
+
+    func runAutomaticPieceUpdates() async {
+        while automaticPieceUpdates && !Task.isCancelled {
+            for piece in installedPieces {
+                guard automaticPieceUpdates && !Task.isCancelled else { return }
+                await checkForUpdate(piece)
+                guard automaticPieceUpdates && !Task.isCancelled else { return }
+                await updatePiece(piece)
+            }
+            do { try await Task.sleep(for: .seconds(3600)) } catch { return }
+        }
+    }
+
+    private func repository(for piece: InstalledPiece) -> RegisteredPiece? {
+        registeredPieces.first(where: { $0.id == piece.repositoryID })
+            ?? RegisteredPiece(repositoryAddress: (piece.repositoryURL ?? piece.repositoryID).absoluteString)
+    }
+
+    func uninstallPiece(_ piece: InstalledPiece) async {
+        guard installedPieces.contains(piece), activePieceID != piece.id, pieceUpdates[piece.id]?.isBusy != true else { return }
+        pieceUpdates[piece.id] = .removing
+        do {
+            try await Task.detached(priority: .userInitiated) { [installer] in
+                try installer.uninstall(piece)
+            }.value
+            installedPieces.removeAll { $0.id == piece.id }
+            pieceConfigurations[piece.id] = nil
+            pieceUpdates[piece.id] = nil
+        } catch {
+            pieceUpdates[piece.id] = .failed(error.localizedDescription)
+        }
+    }
+
+    func unregisterPiece(_ piece: RegisteredPiece) {
+        guard pieceStatuses[piece.id]?.isBusy != true,
+              !installedPieces.contains(where: { $0.repositoryID == piece.id }) else { return }
+        registeredPieces.removeAll { $0.id == piece.id }
+        pieceStatuses[piece.id] = nil
+    }
+
+    func setActivePiece(_ id: String?) {
+        let previous = activePieceID
+        activePieceID = id
+        guard automaticPieceUpdates, let previous, previous != id,
+              let piece = installedPieces.first(where: { $0.id == previous }),
+              case .available? = pieceUpdates[previous] else { return }
+        Task { [weak self] in
+            guard let self, self.automaticPieceUpdates else { return }
+            await self.updatePiece(piece)
+        }
+    }
+
+    func isEnabled(_ piece: InstalledPiece) -> Bool {
+        pieceEnabled[piece.id] ?? true
+    }
+
+    func setEnabled(_ enabled: Bool, for piece: InstalledPiece) {
+        guard installedPieces.contains(piece), pieceUpdates[piece.id]?.changesInstallation != true else { return }
+        pieceEnabled[piece.id] = enabled
+    }
+
+    func isEnabled(_ id: String) -> Bool {
+        guard let piece = installedPieces.first(where: { $0.id == id }) else { return false }
+        return isEnabled(piece)
+    }
+
+    func runtimeLocation(for piece: InstalledPiece) -> (library: URL, data: URL)? {
+        installer.runtimeLocation(for: piece)
+    }
+
+    func presentation(for piece: InstalledPiece) -> PiecePresentation {
+        pieceConfigurations[piece.id]?.presentation ?? .empty
+    }
+
+    func showsInSidebar(_ piece: InstalledPiece) -> Bool {
+        guard let sidebar = presentation(for: piece).sidebar else { return false }
+        return sidebarVisibility[piece.id] ?? sidebar.visibleByDefault ?? true
+    }
+
+    func setSidebarVisibility(_ visible: Bool, for piece: InstalledPiece) {
+        guard presentation(for: piece).sidebar != nil else { return }
+        sidebarVisibility[piece.id] = visible
+    }
+
+    func settingValue(_ toggle: PieceToggle, in piece: InstalledPiece) -> Bool {
+        pieceConfigurations[piece.id]?.values[toggle.key] ?? toggle.defaultValue
+    }
+
+    func setSetting(_ value: Bool, for toggle: PieceToggle, in piece: InstalledPiece) throws {
+        guard var configuration = pieceConfigurations[piece.id], configuration.presentation.toggles.contains(toggle) else { return }
+        try installer.write(value, for: toggle, in: piece)
+        configuration.values[toggle.key] = value
+        pieceConfigurations[piece.id] = configuration
     }
 
     func moveMenu(_ page: ShellPage, by offset: Int) {

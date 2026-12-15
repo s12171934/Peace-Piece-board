@@ -1,12 +1,81 @@
 # peace piece 모듈 등록 계약
 
-> **등록하면 보드의 둘러보기에, 설치하면 홈과 설정에 나타난다.** 활성화하면 명령을 사용할 수 있고, 사이드바 항목을 선언한 모듈은 사이드바에 추가된다.
+> **등록한 피스는 둘러보기에, 설치한 피스는 홈에 나타난다.** 홈에서 피스를 열면 모듈이 제공한 화면을 보드에 장착한다.
 
 [셸 아키텍처](architecture.md) · [공통 디자인](design-system.md) · [사이드바와 설정](#사이드바와-설정) · [수명 주기](#수명-주기) · [명령 전달](#명령-전달) · [화면 갱신](#화면-갱신) · [구현 통과 기준](#구현-통과-기준)
 
 ## 현재 동작과 통합 범위
 
-**현재 셸**은 SwiftUI와 AppKit으로 만든 보드다. 등록 모듈은 0개다. `ShellStore`는 현재 화면을 메모리에 두고 사이드바 순서, 화면 모드, 밝기별 색상을 로컬에 저장한다. 아래 표는 장기 통합 후보인 두 **독립 앱**을 다룬다.
+**현재 셸**은 SwiftUI와 AppKit으로 만든 보드다. 둘러보기에서 등록한 피스는 저장소 주소로 관리한다. `ShellStore`는 현재 화면을 메모리에 두고 등록한 주소, 사이드바 순서, 화면 모드, 밝기별 색상을 로컬에 저장한다.
+
+### 피스 저장소 선언
+
+기본 브랜치의 저장소 루트에 `piece.json`을 둔다. `entryPoint`는 같은 커밋에서 Git이 추적하는 일반 파일이어야 한다.
+
+```json
+{
+  "schemaVersion": 1,
+  "id": "example-piece",
+  "title": "예시 피스",
+  "entryPoint": "Sources/ExamplePiece.swift"
+}
+```
+
+`schemaVersion`은 선언 형식의 버전이다. 현재 지원 값은 `1`이다. `id`는 소문자 영문 또는 숫자로 시작하며 소문자 영문, 숫자, 점, 밑줄, 하이픈을 포함할 수 있다. 길이는 최대 128자다. `title`은 홈에 표시하는 이름이다. `entryPoint`는 저장소 루트 기준 상대 경로다.
+
+#### 사이드바와 피스 설정
+
+`piece.json`의 선택 필드 `presentation`으로 사이드바와 스위치 설정을 선언한다. 이미 설치한 버전은 같은 커밋의 실행 파일 옆에 동일한 형식의 `presentation.json`을 제공할 수 있다.
+
+```json
+{
+  "sidebar": { "icon": "doc.text.magnifyingglass", "visibleByDefault": true },
+  "settings": [{ "key": "showDetails", "title": "상세 표시", "defaultValue": true }]
+}
+```
+
+`sidebar`를 선언한 설치 피스에만 **사이드바에 표시** 스위치가 생긴다. `icon`은 SF Symbols 이름이며 `visibleByDefault`의 기본값은 `true`다. 보드는 설치 피스의 `settings`를 **피스 설정**에 모아 표시한다. 각 스위치 값은 모듈 데이터 폴더의 `settings/modules/<id>/<key>`에 `true` 또는 `false`로 저장한다. 모듈의 설정 코드와 보드는 이 파일을 함께 사용한다.
+
+**검증**은 [원격 `HEAD`가 가리키는 브랜치](https://git-scm.com/docs/git-clone#Documentation/git-clone.txt---single-branch)의 커밋을 가져와 선언과 진입 파일을 검사한다. **설치** 시 기본 브랜치가 그 커밋을 계속 가리키는지 확인한다. 바뀌었으면 다시 검증해야 한다. 설치는 `source.tar`와 브랜치·커밋을 적은 `installation.json`을 `~/Library/Application Support/peace piece/Pieces/<id>/`에 저장한다.
+
+#### 업데이트와 설치 해제
+
+**업데이트 확인**은 [Git 원격 참조 조회](https://git-scm.com/docs/git-ls-remote)로 기본 브랜치와 커밋을 설치 기록과 비교한다. **업데이트**는 확인한 커밋의 피스 ID와 새 패키지를 검증한 뒤 설치 폴더를 교체한다. 현재 피스에 실행 파일이 있으면 새 버전에도 서명과 실행 인터페이스를 확인할 수 있는 실행 파일이 필요하다. 업데이트에 실패하면 기존 설치를 유지한다.
+
+**피스 자동 업데이트**는 앱을 열 때와 실행 중 1시간마다 같은 절차를 수행한다. 사용 중인 피스는 닫힌 뒤 적용한다. **설치 해제**는 설치 패키지를 제거하며 별도 데이터 폴더의 설정과 작업 데이터를 보존한다. 설치 상태가 없는 피스는 **등록 해제**로 둘러보기에서 뺄 수 있다.
+
+새로 설치한 피스는 **꺼짐**으로 시작한다. **끄기**는 열린 피스를 닫고 사이드바 항목을 숨긴다. 이전 앱 버전에서 설치한 피스는 첫 갱신 시 **켜짐**으로 표시된다.
+
+### 피스 실행 인터페이스
+
+모듈이 Apple Silicon용 macOS 동적 라이브러리를 패키지에 포함할 때 `piece.json`의 선택 필드 `runtimeArtifact`에 해당 `.dylib` 파일의 상대 경로를 지정한다. 보드는 검증한 커밋에서 해당 파일을 꺼내 피스 설치 폴더 아래 `runtime/<commit>/piece-runtime.dylib`에 보관한다. 이미 설치한 커밋에도 같은 위치에 그 버전과 호환되는 실행 파일을 제공할 수 있다.
+
+```c
+#include <stdint.h>
+
+uint32_t peace_piece_runtime_version(void);
+const char *peace_piece_runtime_id(void);
+uint64_t peace_piece_runtime_start(const char *data_directory);
+void *peace_piece_runtime_view(uint64_t session);
+void peace_piece_runtime_stop(uint64_t session);
+void peace_piece_runtime_update_theme(uint64_t session, const char *json);
+```
+
+| 함수 | 계약 |
+| --- | --- |
+| `version`, `id` | 인터페이스 버전 `1`과 `piece.json`의 `id`를 반환한다. ID는 실행 파일이 소유하는 종료 문자가 있는 UTF-8 문자열이다. |
+| `start` | 보드가 준비한 모듈 전용 데이터 폴더를 받고 세션을 시작한다. 입력 경로는 호출 중 빌리며, 실패 시 `0`을 반환한다. |
+| `view` | 보드 본문에 장착할 `NSView`를 반환한다. 모듈은 세션을 끝낼 때까지 뷰를 소유한다. 실패 시 널 포인터를 반환한다. |
+| `stop` | 세션의 입력과 비동기 결과 전달을 끊고 뷰와 작업 자원을 정리한다. |
+| `update_theme` | 선택 함수다. 화면을 장착하거나 적용 팔레트가 바뀌면 보드의 현재 테마를 UTF-8 JSON으로 전달한다. 문자열의 수명은 호출이 끝날 때까지다. |
+
+호출은 모두 macOS 메인 스레드에서 이뤄진다. 보드는 홈에서 사용자가 **열기**를 누르면 실행 파일을 같은 프로세스에 로드하고, `NSViewRepresentable`로 모듈의 뷰를 장착한다. 닫기와 페이지 전환 시 `stop`을 호출한다. 모듈 데이터 폴더는 `~/Library/Application Support/peace piece/Piece Data/<id>/`다. 파일 선택, 기능 상태, 모듈 전용 UI는 각 피스가 관리한다. [AppKit 뷰의 SwiftUI 통합](https://developer.apple.com/documentation/swiftui/nsviewrepresentable)
+
+테마에는 `appearance`(`light`·`dark`), `background`(바탕), `secondary`(보조), `accent`(강조)가 들어간다. 색상값은 `#RRGGBB` 형식이다.
+
+### 통합 후보
+
+아래 표는 장기 통합 후보인 두 독립 앱을 다룬다.
 
 | 독립 프로토타입에서 확인한 코드 | 통합할 때 바뀌는 부분 |
 | --- | --- |
