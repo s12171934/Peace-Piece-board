@@ -7,7 +7,32 @@ fail() {
     exit 1
 }
 
-[[ $# -eq 0 || ( $# -eq 1 && $1 == --check ) ]] || fail "사용법: $0 [--check]"
+action=${1:-}
+usage="사용법: $0 [--check | --package /경로/파일.{zip,dmg} [두 번째 패키지 경로] | --install-dmg /경로/파일.dmg]"
+install=false
+zip_output=
+dmg_output=
+case "$action" in
+    '') [[ $# -eq 0 ]] || fail "$usage"; install=true ;;
+    --check) [[ $# -eq 1 ]] || fail "$usage" ;;
+    --package)
+        [[ $# -ge 2 && $# -le 3 ]] || fail "$usage"
+        shift
+        for output in "$@"; do
+            case "$output" in
+                /*.zip) [[ -z $zip_output ]] || fail "$usage"; zip_output=$output ;;
+                /*.dmg) [[ -z $dmg_output ]] || fail "$usage"; dmg_output=$output ;;
+                *) fail "$usage" ;;
+            esac
+            [[ -d $(dirname "$output") && ! -e "$output" && ! -L "$output" ]] || fail "패키지를 저장할 수 없습니다. $output"
+        done
+        ;;
+    --install-dmg)
+        [[ $# -eq 2 && $2 == /*.dmg && -f $2 ]] || fail "$usage"
+        install=true
+        ;;
+    *) fail "$usage" ;;
+esac
 [[ $(uname -s) == Darwin && $(uname -m) == arm64 ]] || fail 'Apple Silicon Mac에서 실행해 주세요.'
 version=$(sw_vers -productVersion)
 [[ ${version%%.*} -ge 14 ]] || fail 'macOS 14 이상이 필요합니다.'
@@ -31,7 +56,7 @@ check_bundle() {
     [[ -d "$1" && -O "$1" && ! -L "$1" && ! -L "$1/Contents" &&
        -f "$1/Contents/MacOS/$executable" && -x "$1/Contents/MacOS/$executable" ]] &&
         check_metadata "$1/Contents/Info.plist" &&
-        codesign --verify --strict -R="identifier \"$identifier\"" "$1"
+        codesign --verify --strict --deep -R="identifier \"$identifier\"" "$1"
 }
 
 check_target() {
@@ -47,46 +72,86 @@ check_target() {
 }
 
 mode=new
-if [[ ${1:-} != --check && ( -e "$target" || -L "$target" ) ]]; then
+if $install && [[ -e "$target" || -L "$target" ]]; then
     check_target
     mode=replace
 fi
 
-check_metadata "$root/Info.plist" || fail 'prototype/Info.plist의 앱 정보를 확인해 주세요.'
-[[ $(plutil -extract LSMinimumSystemVersion raw "$root/Info.plist") == 14.0 ]] ||
-    fail 'Info.plist의 최소 macOS 버전은 14.0이어야 합니다.'
-shopt -s nullglob
-sources=("$root"/Sources/*.swift)
-(( ${#sources[@]} )) || fail 'prototype/Sources에 Swift 소스가 없습니다.'
-
 work_root=${TMPDIR:-/tmp}
-if [[ ${1:-} != --check ]]; then
+if $install; then
     mkdir -p "$applications" || fail '사용자 응용 프로그램 폴더를 만들 수 없습니다.'
     # 앱을 원자적으로 배치하려면 빌드한 번들과 설치 경로가 같은 볼륨에 있어야 한다.
     work_root=$applications
 fi
 work=$(mktemp -d "$work_root/.piece.XXXXXXXX") || fail '임시 빌드 폴더를 만들 수 없습니다.'
-trap 'rm -r "$work"' EXIT
+mounted=
+cleanup() {
+    if [[ -n $mounted ]]; then
+        hdiutil detach "$mounted" >/dev/null || return
+    fi
+    rm -r "$work"
+}
+trap cleanup EXIT
 staged="$work/$app"
-binary="$staged/Contents/MacOS/$executable"
-mkdir -p "$staged/Contents/MacOS" "$staged/Contents/Resources"
-cp "$root/Info.plist" "$staged/Contents/Info.plist"
-cp "$root/Resources/AppIcon.icns" "$staged/Contents/Resources/"
 
-printf '%s 앱을 빌드합니다.\n' "$executable"
-core_sources=("$root/../shared/Sources/PeacePieceCore/"*.swift)
-(( ${#core_sources[@]} )) || fail '공용 모듈 소스가 없습니다.'
-xcrun --sdk macosx swiftc -parse-as-library -whole-module-optimization -target arm64-apple-macosx14.0 \
-    -module-name PeacePieceCore -emit-module -emit-module-path "$work/PeacePieceCore.swiftmodule" \
-    -emit-object "${core_sources[@]}" -o "$work/PeacePieceCore.o" || fail '공용 모듈 빌드에 실패했습니다.'
-xcrun --sdk macosx swiftc -parse-as-library -whole-module-optimization -target arm64-apple-macosx14.0 \
-    -module-name "$executable" -framework AppKit -framework SwiftUI \
-    -I "$work" "$work/PeacePieceCore.o" \
-    "${sources[@]}" -o "$binary" || fail 'Swift 빌드에 실패했습니다. 위의 컴파일러 메시지를 확인해 주세요.'
-codesign --force --sign - --timestamp=none "$staged" || fail '로컬 서명에 실패했습니다.'
-check_bundle "$staged" || fail '빌드한 앱의 실행 파일, 번들 정보 또는 서명이 올바르지 않습니다.'
-if [[ ${1:-} == --check ]]; then
+build_bundle() {
+    check_metadata "$root/Info.plist" || fail 'prototype/Info.plist의 앱 정보를 확인해 주세요.'
+    [[ $(plutil -extract LSMinimumSystemVersion raw "$root/Info.plist") == 14.0 ]] ||
+        fail 'Info.plist의 최소 macOS 버전은 14.0이어야 합니다.'
+    shopt -s nullglob
+    local sources=("$root"/Sources/*.swift)
+    local core_sources=("$root/../shared/Sources/PeacePieceCore/"*.swift)
+    (( ${#sources[@]} && ${#core_sources[@]} )) || fail 'Swift 소스가 없습니다.'
+
+    mkdir -p "$staged/Contents/MacOS" "$staged/Contents/Resources"
+    cp "$root/Info.plist" "$staged/Contents/Info.plist"
+    cp "$root/Resources/AppIcon.icns" "$staged/Contents/Resources/"
+
+    printf '%s 앱을 빌드합니다.\n' "$executable"
+    xcrun --sdk macosx swiftc -parse-as-library -whole-module-optimization -target arm64-apple-macosx14.0 \
+        -module-name PeacePieceCore -emit-module -emit-module-path "$work/PeacePieceCore.swiftmodule" \
+        -emit-object "${core_sources[@]}" -o "$work/PeacePieceCore.o" || fail '공용 모듈 빌드에 실패했습니다.'
+    xcrun --sdk macosx swiftc -parse-as-library -whole-module-optimization -target arm64-apple-macosx14.0 \
+        -module-name "$executable" -framework AppKit -framework SwiftUI \
+        -I "$work" "$work/PeacePieceCore.o" \
+        "${sources[@]}" -o "$staged/Contents/MacOS/$executable" || fail 'Swift 빌드에 실패했습니다. 위의 컴파일러 메시지를 확인해 주세요.'
+    codesign --force --sign - --timestamp=none "$staged" || fail '로컬 서명에 실패했습니다.'
+}
+
+if [[ $action == --install-dmg ]]; then
+    hdiutil verify "$2" >/dev/null || fail 'DMG 무결성을 확인할 수 없습니다.'
+    mkdir "$work/volume"
+    hdiutil attach -readonly -nobrowse -noautoopen -mountpoint "$work/volume" "$2" >/dev/null || fail 'DMG를 마운트할 수 없습니다.'
+    mounted="$work/volume"
+    [[ -d "$mounted/$app" && ! -L "$mounted/$app" ]] || fail 'DMG 안에서 앱을 찾을 수 없습니다.'
+    ditto "$mounted/$app" "$staged" || fail 'DMG에서 앱을 복사할 수 없습니다.'
+else
+    build_bundle
+fi
+check_bundle "$staged" || fail '앱의 실행 파일, 번들 정보 또는 서명이 올바르지 않습니다.'
+if [[ $action == --check ]]; then
     printf '빌드와 서명 검증을 마쳤습니다.\n'
+    exit 0
+fi
+if [[ $action == --package ]]; then
+    if [[ -n $zip_output ]]; then
+        ditto -c -k --norsrc --keepParent "$staged" "$work/package.zip" || fail '릴리스 ZIP을 만들지 못했습니다.'
+    fi
+    if [[ -n $dmg_output ]]; then
+        mkdir "$work/image"
+        mv "$staged" "$work/image/"
+        ln -s /Applications "$work/image/Applications"
+        hdiutil create -quiet -fs HFS+ -format UDZO -volname 'peace piece' -srcfolder "$work/image" "$work/package.dmg" ||
+            fail '릴리스 DMG를 만들지 못했습니다.'
+        hdiutil verify "$work/package.dmg" >/dev/null || fail '빌드한 DMG 무결성을 확인할 수 없습니다.'
+    fi
+    save_package() {
+        mv -n "$1" "$2" || fail "릴리스 파일을 저장할 수 없습니다. $2"
+        [[ ! -e $1 ]] || fail "기존 릴리스 파일이 있습니다. $2"
+        printf '패키지 완료: %s\n' "$2"
+    }
+    [[ -z $zip_output ]] || save_package "$work/package.zip" "$zip_output"
+    [[ -z $dmg_output ]] || save_package "$work/package.dmg" "$dmg_output"
     exit 0
 fi
 

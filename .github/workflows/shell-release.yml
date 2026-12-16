@@ -1,0 +1,38 @@
+name: macOS board release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Check board version
+        run: |
+          version=$(plutil -extract CFBundleShortVersionString raw prototype/Info.plist)
+          [[ "$version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
+          [[ "$GITHUB_REF_NAME" == "v$version" ]]
+
+      - name: Build board DMG and update ZIP
+        run: |
+          ./prototype/install.sh --package \
+            "$RUNNER_TEMP/peace-piece-macos-arm64.zip" \
+            "$RUNNER_TEMP/peace-piece-${GITHUB_REF_NAME#v}-apple-silicon.dmg"
+
+      - name: Publish board release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          assets=("$RUNNER_TEMP/peace-piece-macos-arm64.zip" "$RUNNER_TEMP/peace-piece-${GITHUB_REF_NAME#v}-apple-silicon.dmg")
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" "${assets[@]}"
+          else
+            gh release create "$GITHUB_REF_NAME" "${assets[@]}" --verify-tag --prerelease \
+              --title "peace piece $GITHUB_REF_NAME" --generate-notes
+          fi

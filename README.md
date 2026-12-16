@@ -12,6 +12,7 @@ peace piece의 공용 창을 **보드**, 개별 기능을 **피스**라고 부�
 
 재설치할 때는 앱을 먼저 종료한다. 설치 없이 빌드와 서명만 검증하려면 `./prototype/install.sh --check`를 실행한다.
 
+- **설정 → 보드 설정**에서 설치한 보드 버전을 확인한다. **보드 업데이트 확인**으로 GitHub 릴리스에서 더 높은 버전을 확인한다. **보드 자동 업데이트**를 켜면 앱을 열 때와 실행 중 1시간마다 확인하고, 내려받아 검증한 새 앱을 정상 종료할 때 적용한다. 수동으로 받아 즉시 **설치 및 재실행**할 수도 있다.
 - 비공개 GitHub 저장소를 등록했다면 **둘러보기 → 저장소 접근**에서 해당 저장소의 **Contents 읽기 권한**이 있는 토큰을 저장한 뒤 검증한다. 토큰은 Mac 키체인에 저장한다. [GitHub 토큰 발급](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens)
 - **둘러보기**에서 피스의 HTTP(S) Git 저장소 주소를 입력해 **피스 등록**을 누른다. **검증**은 원격 기본 브랜치의 [피스 선언](docs/module-contract.md#피스-저장소-선언)과 진입 파일을 확인한다. **설치**는 모듈이 GitHub 릴리스로 배포한 실행 파일을 받아 검사한다. 릴리스가 없거나 받지 못하면 검증한 소스를 Cargo로 빌드하며, 이때만 Rust와 Cargo가 필요하다([실행 파일 배포](docs/module-contract.md#실행-파일-배포)).
 - **홈**에서 설치한 피스를 **켜기**로 사용 가능하게 한 뒤 **열기**를 누른다. **끄기**를 누르면 사용을 중지하고 사이드바에서 숨긴다. 피스는 보드의 [실행 인터페이스](docs/module-contract.md#피스-실행-인터페이스)에 맞는 실행 파일을 제공한다.
@@ -21,6 +22,17 @@ peace piece의 공용 창을 **보드**, 개별 기능을 **피스**라고 부�
 - 창 헤더의 사이드바 버튼, **보기 → 사이드바 접기**, ⌃⌘S로 사이드바를 아이콘만 있는 좁은 막대로 접거나 펼친다. 접으면 남는 폭을 열린 피스에 준다.
 
 등록한 저장소, 사이드바 순서와 접힘 상태, 화면 모드와 밝기별 색상은 이 Mac에 저장된다.
+
+### macOS 보드 릴리스
+
+`prototype/Info.plist`의 앱 버전과 같은 `v<버전>` 태그를 올리면 [보드 릴리스 워크플로](.github/workflows/shell-release.yml)가 같은 앱 번들로 설치용 `peace-piece-<버전>-apple-silicon.dmg`와 업데이트용 `peace-piece-macos-arm64.zip`을 만들어 GitHub 릴리스에 추가한다. 보드는 ZIP을 받을 때 GitHub가 기록한 SHA-256과 앱 번들의 서명·ID·버전·아키텍처를 검사한다. [GitHub 릴리스 자산](https://docs.github.com/en/rest/releases/assets)
+
+```sh
+version=$(plutil -extract CFBundleShortVersionString raw prototype/Info.plist)
+./prototype/install.sh --package "/tmp/peace-piece-$version-apple-silicon.dmg" /tmp/peace-piece-macos-arm64.zip
+```
+
+DMG를 열어 `piece.app`을 응용 프로그램 폴더에 복사한다. 이 프로토타입을 `~/Applications`에 설치했다면 보드를 종료하고 `./prototype/install.sh --install-dmg /절대/경로/파일.dmg`으로 DMG의 앱을 검증해 기존 위치에 설치할 수 있다.
 
 ## 장기 설계
 

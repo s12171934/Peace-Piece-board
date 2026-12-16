@@ -6,8 +6,26 @@ import SwiftUI
 private typealias LocalState<Value> = SwiftUI.State<Value>
 
 @main
+struct ShellEntry {
+    @MainActor
+    static func main() {
+        let arguments = Array(CommandLine.arguments.dropFirst())
+        if arguments.first == ShellUpdatePackage.applyArgument {
+            do {
+                try ShellUpdatePackage.apply(arguments, installed: Bundle.main.bundleURL)
+                exit(0)
+            } catch {
+                NSLog("보드 업데이트 실패: %@", error.localizedDescription)
+                exit(1)
+            }
+        }
+        ShellApp.main()
+    }
+}
+
 struct ShellApp: App {
     @StateObject private var store = ShellStore()
+    @NSApplicationDelegateAdaptor(ShellAppLifecycle.self) private var lifecycle
     @LocalState private var systemScheme: ColorScheme?
 
     var body: some Scene {
@@ -19,6 +37,7 @@ struct ShellApp: App {
                 ShellView()
             }
                 .environmentObject(store)
+                .environmentObject(lifecycle.updater)
                 .preferredColorScheme(store.themeMode.colorScheme ?? systemScheme)
                 .onReceive(NSApp.publisher(for: \.effectiveAppearance)) { appearance in
                     systemScheme = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? .dark : .light
@@ -39,6 +58,19 @@ struct ShellApp: App {
                 .keyboardShortcut("s", modifiers: [.control, .command])
             }
         }
+    }
+}
+
+@MainActor
+final class ShellAppLifecycle: NSObject, NSApplicationDelegate {
+    let updater = ShellUpdater()
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        updater.scheduleAutomaticUpdates()
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        updater.applicationWillTerminate()
     }
 }
 
@@ -218,6 +250,7 @@ private struct ShellView: View {
                         PieceCatalog(colors: colors)
                     case .settings:
                         Text("보드 설정").font(.title3.bold())
+                        ShellUpdateControls().panel(colors)
                         ShellSettings(variant: variant, colors: colors)
                         VStack(alignment: .leading, spacing: 6) {
                             Toggle("피스 자동 업데이트", isOn: $store.automaticPieceUpdates).toggleStyle(.switch)
