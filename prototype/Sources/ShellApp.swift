@@ -572,6 +572,7 @@ private struct PieceSettingsDetail: View {
 private struct PieceCatalog: View {
     @EnvironmentObject private var store: ShellStore
     @LocalState private var repositoryAddress = ""
+    @LocalState private var accessToken = ""
     @LocalState private var errorMessage: String?
     let colors: ShellColors
 
@@ -588,10 +589,17 @@ private struct PieceCatalog: View {
                     .disabled(repositoryAddress.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
             .environment(\.colorScheme, colors.panel.ink == .black ? .light : .dark)
+            Text("GitHub 접근 토큰 (비공개 저장소)").font(.headline)
+            SecureField("GitHub 접근 토큰", text: $accessToken, prompt: Text("비공개 저장소일 때만 입력"))
+                .textFieldStyle(.roundedBorder)
+                .privacySensitive()
+                .onSubmit(register)
+                .onChange(of: accessToken) { _, _ in errorMessage = nil }
+                .environment(\.colorScheme, colors.panel.ink == .black ? .light : .dark)
             if let errorMessage {
                 Text(errorMessage).font(.callout)
             }
-            Text("비공개 GitHub 저장소는 등록한 뒤 저장소 접근에서 토큰을 설정하세요.")
+            Text("비공개 저장소는 이 저장소에 Contents 읽기 권한을 준 토큰을 함께 입력하세요. 등록한 뒤에는 저장소 접근에서 바꿀 수 있습니다.")
                 .font(.callout)
         }
         .panel(colors)
@@ -609,8 +617,9 @@ private struct PieceCatalog: View {
 
     private func register() {
         do {
-            try store.registerPiece(repositoryAddress: repositoryAddress)
+            try store.registerPiece(repositoryAddress: repositoryAddress, token: accessToken)
             repositoryAddress = ""
+            accessToken = ""
             errorMessage = nil
         } catch {
             errorMessage = error.localizedDescription

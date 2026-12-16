@@ -63,12 +63,13 @@ struct RegisteredPiece: Identifiable, Sendable {
 }
 
 enum PieceRegistrationError: LocalizedError {
-    case invalidAddress, alreadyRegistered
+    case invalidAddress, alreadyRegistered, tokenRequiresGitHub
 
     var errorDescription: String? {
         switch self {
         case .invalidAddress: "http:// 또는 https://로 시작하는 저장소 주소를 입력하세요."
         case .alreadyRegistered: "이미 등록한 피스입니다."
+        case .tokenRequiresGitHub: "접근 토큰은 https://github.com/owner/repo 형식의 GitHub 저장소에만 쓸 수 있습니다."
         }
     }
 }
@@ -282,7 +283,7 @@ final class ShellStore: ObservableObject {
         self.palettes = palettes
     }
 
-    func registerPiece(repositoryAddress: String) throws {
+    func registerPiece(repositoryAddress: String, token: String = "") throws {
         guard let piece = RegisteredPiece(repositoryAddress: repositoryAddress) else {
             throw PieceRegistrationError.invalidAddress
         }
@@ -290,6 +291,10 @@ final class ShellStore: ObservableObject {
             $0.id == piece.id || (piece.github != nil && piece.github == $0.github)
         }) else {
             throw PieceRegistrationError.alreadyRegistered
+        }
+        if !token.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            guard let github = piece.github else { throw PieceRegistrationError.tokenRequiresGitHub }
+            try GitHubRepositoryCredentials().save(token, for: github)
         }
         registeredPieces.insert(piece, at: 0)
     }
