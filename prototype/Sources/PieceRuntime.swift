@@ -4,6 +4,7 @@ import SwiftUI
 
 enum PieceRuntimeError: LocalizedError {
     case missingLibrary, incompatibleLibrary, unavailableDataDirectory, startupFailed, installationInProgress, disabled
+    case unavailableSettings
 
     var errorDescription: String? {
         switch self {
@@ -13,6 +14,7 @@ enum PieceRuntimeError: LocalizedError {
         case .startupFailed: "피스가 화면을 열지 못했습니다."
         case .installationInProgress: "피스의 설치 상태를 변경하는 중입니다. 완료한 뒤 다시 열어 주세요."
         case .disabled: "먼저 피스를 켜 주세요."
+        case .unavailableSettings: "이 피스의 모듈 설정 화면을 열 수 없습니다."
         }
     }
 }
@@ -40,6 +42,7 @@ final class PieceRuntime {
     let surface: NSView
     private let library: UnsafeMutableRawPointer
     private let stop: Stop
+    private let getSettingsView: GetView?
     private let updateTheme: UpdateTheme?
     private var session: UInt64
     private var lastTheme: PieceTheme?
@@ -82,6 +85,7 @@ final class PieceRuntime {
         surface = view
         self.library = library
         self.stop = stop
+        getSettingsView = dlsym(library, "peace_piece_runtime_settings_view").map { unsafeBitCast($0, to: GetView.self) }
         updateTheme = dlsym(library, "peace_piece_runtime_update_theme").map { unsafeBitCast($0, to: UpdateTheme.self) }
         self.session = session
         started = true
@@ -93,6 +97,14 @@ final class PieceRuntime {
               let payload = String(data: data, encoding: .utf8) else { return }
         payload.withCString { updateTheme(session, $0) }
         lastTheme = theme
+    }
+
+    func settingsView() throws -> NSView {
+        guard session != 0,
+              let pointer = getSettingsView?(session),
+              let view = Unmanaged<AnyObject>.fromOpaque(pointer).takeUnretainedValue() as? NSView
+        else { throw PieceRuntimeError.unavailableSettings }
+        return view
     }
 
     func close() {
@@ -147,8 +159,15 @@ final class PieceSurfaceContainer: NSView {
 struct PieceRuntimeSurface: NSViewRepresentable {
     let runtime: PieceRuntime
     let theme: PieceTheme
+    let surface: NSView
 
-    func makeNSView(context: Context) -> PieceSurfaceContainer { PieceSurfaceContainer(surface: runtime.surface) }
+    init(runtime: PieceRuntime, theme: PieceTheme, surface: NSView? = nil) {
+        self.runtime = runtime
+        self.theme = theme
+        self.surface = surface ?? runtime.surface
+    }
+
+    func makeNSView(context: Context) -> PieceSurfaceContainer { PieceSurfaceContainer(surface: surface) }
     func updateNSView(_ nsView: PieceSurfaceContainer, context: Context) { runtime.applyTheme(theme) }
 
     static func dismantleNSView(_ nsView: PieceSurfaceContainer, coordinator: ()) {

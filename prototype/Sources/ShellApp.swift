@@ -1,4 +1,5 @@
 import AppKit
+import PeacePieceCore
 import SwiftUI
 
 // Use the property wrapper when Command Line Tools ships without the @State macro plugin.
@@ -106,12 +107,19 @@ private struct ShellView: View {
     @EnvironmentObject private var store: ShellStore
     @Environment(\.colorScheme) private var scheme
     @LocalState private var activeRuntime: PieceRuntime?
+    @LocalState private var settingsRuntime: PieceRuntime?
+    @LocalState private var settingsPiece: InstalledPiece?
     @LocalState private var runtimeError: String?
 
     var body: some View {
         let variant: PaletteVariant = scheme == .dark ? .dark : .light
         let palette = store.palette(variant)
         let colors = ShellColors(palette)
+        let theme = PieceTheme(
+            appearance: variant == .dark ? .dark : .light,
+            background: palette.hex(for: .dominant), secondary: palette.hex(for: .secondary),
+            accent: palette.hex(for: .accent)
+        )
         HStack(spacing: 0) {
             sidebar(colors)
             if let runtime = activeRuntime {
@@ -120,6 +128,8 @@ private struct ShellView: View {
                         Text(runtime.title).font(.title2.bold())
                         Spacer()
                         if let piece = store.installedPieces.first(where: { $0.id == runtime.pieceID }) {
+                            Button("피스 설정", systemImage: "gearshape") { settingsPiece = piece }
+                                .labelStyle(.iconOnly)
                             Button("끄기") {
                                 store.setEnabled(false, for: piece)
                                 closePiece()
@@ -128,11 +138,7 @@ private struct ShellView: View {
                         Button("닫기", action: closePiece)
                     }
                     .padding(16)
-                    PieceRuntimeSurface(runtime: runtime, theme: PieceTheme(
-                        appearance: variant == .dark ? .dark : .light,
-                        background: palette.hex(for: .dominant), secondary: palette.hex(for: .secondary),
-                        accent: palette.hex(for: .accent)
-                    ))
+                    PieceRuntimeSurface(runtime: runtime, theme: theme)
                         .id(ObjectIdentifier(runtime))
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
@@ -155,10 +161,17 @@ private struct ShellView: View {
         }
         .toolbarBackground(colors.panel.fill, for: .windowToolbar)
         .toolbarBackground(.visible, for: .windowToolbar)
-        .onDisappear(perform: closePiece)
-        .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in closePiece() }
-        .onChange(of: store.page) { _, _ in closePiece() }
+        .onDisappear(perform: closeRuntimes)
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in closeRuntimes() }
+        .onChange(of: store.page) { _, _ in closeRuntimes() }
         .task(id: store.automaticPieceUpdates) { await store.runAutomaticPieceUpdates() }
+        .sheet(item: $settingsPiece, onDismiss: closeSettingsRuntime) { piece in
+            PieceSettingsDetail(pieceID: piece.id, theme: theme, openModuleSettings: openModuleSettings) {
+                if activeRuntime?.pieceID == piece.id { closePiece() }
+                closeSettingsRuntime()
+            }
+            .environmentObject(store)
+        }
         .alert("피스를 열 수 없습니다", isPresented: Binding(
             get: { runtimeError != nil }, set: { if !$0 { runtimeError = nil } }
         )) {
@@ -191,6 +204,7 @@ private struct ShellView: View {
                                                 .font(.callout)
                                         }
                                         Spacer()
+                                        Button("피스 설정", systemImage: "gearshape") { settingsPiece = piece }
                                         Button("열기") { openPiece(piece) }
                                             .disabled(!store.isEnabled(piece) || store.pieceUpdates[piece.id]?.changesInstallation == true)
                                             .accessibilityLabel("\(piece.revision.manifest.title) 열기")
@@ -210,7 +224,7 @@ private struct ShellView: View {
                             Text("앱을 열 때와 실행 중 1시간마다 기본 브랜치를 확인합니다.").font(.callout)
                         }
                         .panel(colors)
-                        PieceSettings(colors: colors)
+                        PieceSettings(colors: colors) { settingsPiece = $0 }
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -276,18 +290,51 @@ private struct ShellView: View {
     }
 
     private func openPiece(_ piece: InstalledPiece) {
-        guard activeRuntime?.pieceID != piece.id else { return }
+        guard settingsRuntime == nil, activeRuntime?.pieceID != piece.id else { return }
         do {
             guard store.isEnabled(piece) else { throw PieceRuntimeError.disabled }
-            guard store.pieceUpdates[piece.id]?.changesInstallation != true else { throw PieceRuntimeError.installationInProgress }
-            guard let location = store.runtimeLocation(for: piece) else { throw PieceRuntimeError.missingLibrary }
-            let runtime = try PieceRuntime(piece: piece, libraryURL: location.library, dataDirectory: location.data)
+            let runtime = try loadRuntime(piece)
             closePiece()
             activeRuntime = runtime
             store.setActivePiece(runtime.pieceID)
         } catch {
             runtimeError = error.localizedDescription
         }
+    }
+
+    private func openModuleSettings(_ piece: InstalledPiece) throws -> (PieceRuntime, NSView) {
+        if let runtime = activeRuntime, runtime.pieceID == piece.id {
+            return (runtime, try runtime.settingsView())
+        }
+        let runtime = try loadRuntime(piece)
+        do {
+            let view = try runtime.settingsView()
+            settingsRuntime = runtime
+            store.setActivePiece(runtime.pieceID)
+            return (runtime, view)
+        } catch {
+            runtime.close()
+            throw error
+        }
+    }
+
+    private func loadRuntime(_ piece: InstalledPiece) throws -> PieceRuntime {
+        guard store.pieceUpdates[piece.id]?.changesInstallation != true else { throw PieceRuntimeError.installationInProgress }
+        guard let location = store.runtimeLocation(for: piece) else { throw PieceRuntimeError.missingLibrary }
+        return try PieceRuntime(piece: piece, libraryURL: location.library, dataDirectory: location.data)
+    }
+
+    private func closeRuntimes() {
+        settingsPiece = nil
+        closeSettingsRuntime()
+        closePiece()
+    }
+
+    private func closeSettingsRuntime() {
+        guard let runtime = settingsRuntime else { return }
+        runtime.close()
+        settingsRuntime = nil
+        store.setActivePiece(nil)
     }
 
     private func closePiece() {
@@ -357,47 +404,134 @@ private struct PieceManagementActions: View {
 
 private struct PieceSettings: View {
     @EnvironmentObject private var store: ShellStore
-    @LocalState private var errorMessage: String?
     let colors: ShellColors
+    let open: (InstalledPiece) -> Void
 
     var body: some View {
-        let pieces = store.installedPieces.filter { piece in
-            let presentation = store.presentation(for: piece)
-            return presentation.sidebar != nil || !presentation.toggles.isEmpty
-        }
-        if !pieces.isEmpty {
-            VStack(alignment: .leading, spacing: 12) {
-                Text("피스 설정").font(.title3.bold())
-                ForEach(pieces) { piece in
-                    let presentation = store.presentation(for: piece)
-                    VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("피스 설정").font(.title3.bold())
+            if store.installedPieces.isEmpty {
+                Text("설치한 피스가 없습니다.").panel(colors)
+            }
+            ForEach(store.installedPieces) { piece in
+                HStack(spacing: 12) {
+                    Image(systemName: store.presentation(for: piece).sidebar?.icon ?? "puzzlepiece.extension")
+                        .font(.title3)
+                    VStack(alignment: .leading, spacing: 4) {
                         Text(piece.revision.manifest.title).font(.headline)
+                        Text(store.isEnabled(piece) ? "켜짐" : "꺼짐").font(.callout)
+                    }
+                    Spacer()
+                    Button("설정 열기") { open(piece) }
+                        .accessibilityLabel("\(piece.revision.manifest.title) 설정 열기")
+                }
+                .panel(colors)
+            }
+        }
+    }
+}
+
+private struct PieceSettingsDetail: View {
+    @EnvironmentObject private var store: ShellStore
+    @Environment(\.dismiss) private var dismiss
+    @LocalState private var errorMessage: String?
+    @LocalState private var moduleSettings: (PieceRuntime, NSView)?
+    let pieceID: String
+    let theme: PieceTheme
+    let openModuleSettings: (InstalledPiece) throws -> (PieceRuntime, NSView)
+    let onDisable: () -> Void
+
+    var body: some View {
+        if let piece = store.installedPieces.first(where: { $0.id == pieceID }) {
+            let presentation = store.presentation(for: piece)
+            VStack(spacing: 0) {
+                Text(piece.revision.manifest.title).font(.headline)
+                    .frame(maxWidth: .infinity, alignment: .leading).padding()
+                Divider()
+                Form {
+                    Section("보드에서 사용") {
+                        Toggle("피스 켜기", isOn: Binding(
+                            get: { store.isEnabled(piece) },
+                            set: { enabled in
+                                store.setEnabled(enabled, for: piece)
+                                if !enabled {
+                                    moduleSettings = nil
+                                    onDisable()
+                                }
+                            }
+                        ))
+                        .disabled(store.pieceUpdates[piece.id]?.changesInstallation == true)
                         if presentation.sidebar != nil {
                             Toggle("사이드바에 표시", isOn: Binding(
                                 get: { store.showsInSidebar(piece) },
                                 set: { store.setSidebarVisibility($0, for: piece) }
                             ))
-                            .accessibilityLabel("\(piece.revision.manifest.title) 사이드바에 표시")
-                        }
-                        ForEach(presentation.toggles) { toggle in
-                            Toggle(toggle.title, isOn: Binding(
-                                get: { store.settingValue(toggle, in: piece) },
-                                set: { value in
-                                    do {
-                                        try store.setSetting(value, for: toggle, in: piece)
-                                        errorMessage = nil
-                                    } catch {
-                                        errorMessage = "\(piece.revision.manifest.title)의 설정을 저장할 수 없습니다."
-                                    }
-                                }
-                            ))
                         }
                     }
-                    .toggleStyle(.switch)
-                    .panel(colors)
+                    if piece.revision.manifest.runtimeSettings == true {
+                        Section("모듈 설정") {
+                            if let (runtime, surface) = moduleSettings {
+                                PieceRuntimeSurface(runtime: runtime, theme: theme, surface: surface)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            } else {
+                                Button("모듈 설정 열기") { save { moduleSettings = try openModuleSettings(piece) } }
+                                    .disabled(store.pieceUpdates[piece.id]?.changesInstallation == true)
+                            }
+                        }
+                    }
+                    if !presentation.toggles.isEmpty {
+                        Section("피스 동작") {
+                            ForEach(presentation.toggles) { toggle in
+                                Toggle(isOn: Binding(
+                                    get: { store.settingValue(toggle, in: piece) },
+                                    set: { value in
+                                        save { try store.setSetting(value, for: toggle, in: piece) }
+                                    }
+                                )) {
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        Text(toggle.title)
+                                        if let detail = toggle.detail, !detail.isEmpty {
+                                            Text(detail).font(.callout).foregroundStyle(.secondary)
+                                        }
+                                    }
+                                }
+                            }
+                            if store.hasCustomSettings(for: piece) {
+                                Button("피스 동작 기본값 복원") { save { try store.resetSettings(for: piece) } }
+                            }
+                        }
+                    }
+                    Section("설치 정보") {
+                        LabeledContent("버전", value: piece.revision.manifest.version?.description ?? "미지정")
+                        LabeledContent("실행 방식", value: piece.runtimeOrigin == .release ? "릴리스 실행 파일" : "네이티브 피스")
+                        if let url = piece.repositoryURL {
+                            Link("저장소 열기", destination: url)
+                        }
+                    }
                 }
-                if let errorMessage { Text(errorMessage).font(.callout) }
+                .formStyle(.grouped)
+                .toggleStyle(.switch)
+                Divider()
+                HStack {
+                    if let errorMessage { Text(errorMessage).foregroundStyle(.secondary) }
+                    Spacer()
+                    Button("완료") { dismiss() }
+                }
+                .padding()
             }
+            .frame(width: 500, height: 430)
+            .onAppear { store.reloadSettings(for: piece) }
+        } else {
+            Button("닫기") { dismiss() }.padding()
+        }
+    }
+
+    private func save(_ action: () throws -> Void) {
+        do {
+            try action()
+            errorMessage = nil
+        } catch {
+            errorMessage = error.localizedDescription
         }
     }
 }
@@ -424,6 +558,8 @@ private struct PieceCatalog: View {
             if let errorMessage {
                 Text(errorMessage).font(.callout)
             }
+            Text("비공개 GitHub 저장소는 등록한 뒤 저장소 접근에서 토큰을 설정하세요.")
+                .font(.callout)
         }
         .panel(colors)
 
@@ -451,6 +587,8 @@ private struct PieceCatalog: View {
 
 private struct PieceCatalogRow: View {
     @EnvironmentObject private var store: ShellStore
+    @LocalState private var showingAccess = false
+    @LocalState private var accessError: String?
     let piece: RegisteredPiece
     let colors: ShellColors
 
@@ -466,6 +604,12 @@ private struct PieceCatalogRow: View {
                         .textSelection(.enabled)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
+                if piece.github != nil {
+                    Button("저장소 접근", systemImage: "key") { showingAccess = true }
+                        .disabled(store.pieceStatuses[piece.id]?.isBusy == true ||
+                                  store.installedPieces.first(where: { $0.repositoryID == piece.id })
+                                      .map { store.pieceUpdates[$0.id]?.isBusy == true } == true)
+                }
                 Link("저장소 열기", destination: piece.repositoryURL)
                     .fixedSize()
                     .accessibilityLabel("\(piece.name) 저장소 열기")
@@ -492,12 +636,21 @@ private struct PieceCatalogRow: View {
                 case nil:
                     verifyButton("검증")
                 }
-                Button("등록 해제", role: .destructive) { store.unregisterPiece(piece) }
+                Button("등록 해제", role: .destructive) {
+                    do { try store.unregisterPiece(piece) }
+                    catch { accessError = error.localizedDescription }
+                }
                     .buttonStyle(.borderless)
                     .disabled(store.pieceStatuses[piece.id]?.isBusy == true)
             }
+            if let accessError { Text(accessError).font(.callout) }
         }
         .panel(colors)
+        .sheet(isPresented: $showingAccess) {
+            if let repository = piece.github {
+                GitHubRepositoryAccess(repository: repository) { store.repositoryAccessChanged(piece) }
+            }
+        }
     }
 
     private func verifyButton(_ title: String) -> some View {

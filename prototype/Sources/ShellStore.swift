@@ -1,5 +1,6 @@
 import Combine
 import Foundation
+import PeacePieceCore
 
 enum ShellPage: String, Codable, CaseIterable, Identifiable {
     case home, marketplace, settings
@@ -27,6 +28,7 @@ struct RegisteredPiece: Identifiable, Sendable {
     let id: URL
     let name: String
     let repositoryURL: URL
+    var github: GitHubPieceRepository? { GitHubPieceRepository(repositoryURL.absoluteString) }
 
     init?(repositoryAddress: String) {
         let address = repositoryAddress.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -284,7 +286,9 @@ final class ShellStore: ObservableObject {
         guard let piece = RegisteredPiece(repositoryAddress: repositoryAddress) else {
             throw PieceRegistrationError.invalidAddress
         }
-        guard !registeredPieces.contains(where: { $0.id == piece.id }) else {
+        guard !registeredPieces.contains(where: {
+            $0.id == piece.id || (piece.github != nil && piece.github == $0.github)
+        }) else {
             throw PieceRegistrationError.alreadyRegistered
         }
         registeredPieces.insert(piece, at: 0)
@@ -401,11 +405,24 @@ final class ShellStore: ObservableObject {
         }
     }
 
-    func unregisterPiece(_ piece: RegisteredPiece) {
+    func unregisterPiece(_ piece: RegisteredPiece) throws {
         guard pieceStatuses[piece.id]?.isBusy != true,
               !installedPieces.contains(where: { $0.repositoryID == piece.id }) else { return }
+        if let github = piece.github,
+           !registeredPieces.contains(where: { $0.id != piece.id && $0.github == github }),
+           !installedPieces.contains(where: { repository(for: $0)?.github == github }) {
+            try GitHubRepositoryCredentials().remove(for: github)
+        }
         registeredPieces.removeAll { $0.id == piece.id }
         pieceStatuses[piece.id] = nil
+    }
+
+    func repositoryAccessChanged(_ piece: RegisteredPiece) {
+        if pieceStatuses[piece.id]?.isBusy != true { pieceStatuses[piece.id] = nil }
+        if let installed = installedPieces.first(where: { $0.repositoryID == piece.id }),
+           pieceUpdates[installed.id]?.isBusy != true {
+            pieceUpdates[installed.id] = nil
+        }
     }
 
     func setActivePiece(_ id: String?) {
@@ -453,14 +470,31 @@ final class ShellStore: ObservableObject {
     }
 
     func settingValue(_ toggle: PieceToggle, in piece: InstalledPiece) -> Bool {
-        pieceConfigurations[piece.id]?.values[toggle.key] ?? toggle.defaultValue
+        pieceConfigurations[piece.id]?.settings.value(for: toggle) ?? toggle.defaultValue
     }
 
     func setSetting(_ value: Bool, for toggle: PieceToggle, in piece: InstalledPiece) throws {
         guard var configuration = pieceConfigurations[piece.id], configuration.presentation.toggles.contains(toggle) else { return }
         try installer.write(value, for: toggle, in: piece)
-        configuration.values[toggle.key] = value
+        configuration.settings.set(value, for: toggle)
         pieceConfigurations[piece.id] = configuration
+    }
+
+    func reloadSettings(for piece: InstalledPiece) {
+        guard installedPieces.contains(piece) else { return }
+        pieceConfigurations[piece.id] = installer.configuration(for: piece)
+    }
+
+    func hasCustomSettings(for piece: InstalledPiece) -> Bool {
+        pieceConfigurations[piece.id]?.settings.hasCustomValues ?? false
+    }
+
+    func resetSettings(for piece: InstalledPiece) throws {
+        guard let configuration = pieceConfigurations[piece.id] else { return }
+        defer { reloadSettings(for: piece) }
+        for toggle in configuration.presentation.toggles {
+            try installer.write(toggle.defaultValue, for: toggle, in: piece)
+        }
     }
 
     func moveMenu(_ page: ShellPage, by offset: Int) {

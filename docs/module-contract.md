@@ -75,6 +75,7 @@ uint32_t peace_piece_runtime_version(void);
 const char *peace_piece_runtime_id(void);
 uint64_t peace_piece_runtime_start(const char *data_directory);
 void *peace_piece_runtime_view(uint64_t session);
+void *peace_piece_runtime_settings_view(uint64_t session);
 void peace_piece_runtime_stop(uint64_t session);
 void peace_piece_runtime_update_theme(uint64_t session, const char *json);
 ```
@@ -84,6 +85,7 @@ void peace_piece_runtime_update_theme(uint64_t session, const char *json);
 | `version`, `id` | 인터페이스 버전 `1`과 `piece.json`의 `id`를 반환한다. ID는 실행 파일이 소유하는 종료 문자가 있는 UTF-8 문자열이다. |
 | `start` | 보드가 준비한 모듈 전용 데이터 폴더를 받고 세션을 시작한다. 입력 경로는 호출 중 빌리며, 실패 시 `0`을 반환한다. |
 | `view` | 보드 본문에 장착할 `NSView`를 반환한다. 모듈은 세션을 끝낼 때까지 뷰를 소유한다. 실패 시 널 포인터를 반환한다. |
+| `settings_view` | 최상위 매니페스트 필드 `"runtimeSettings": true`를 선언한 피스가 제공한다. 보드의 피스 설정에 장착할 별도의 `NSView`를 반환한다. 뷰의 소유권과 실패 시 반환값은 `view`와 같다. 피스가 꺼져 있어도 설정을 열 수 있다. 실행 중인 피스의 설정에서는 기존 세션을 쓰며, 설정을 위해 시작한 세션은 설정 창을 닫을 때 종료한다. |
 | `stop` | 세션의 입력과 비동기 결과 전달을 끊고 뷰와 작업 자원을 정리한다. |
 | `update_theme` | 선택 함수다. 화면을 장착하거나 적용 팔레트가 바뀌면 보드의 현재 테마를 UTF-8 JSON으로 전달한다. 문자열의 수명은 호출이 끝날 때까지다. |
 

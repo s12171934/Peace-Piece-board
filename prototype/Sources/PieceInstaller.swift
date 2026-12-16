@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import PeacePieceCore
 
 struct PieceManifest: Codable, Equatable, Sendable {
     let schemaVersion: Int
@@ -9,6 +10,7 @@ struct PieceManifest: Codable, Equatable, Sendable {
     var version: PieceVersion?
     let runtimeRelease: PieceReleaseDownload?
     let runtimeBuild: PieceSourceBuild?
+    let runtimeSettings: Bool?
     let presentation: PiecePresentation?
 
     var isValid: Bool {
@@ -71,7 +73,7 @@ enum PieceInstallError: LocalizedError {
 
     var errorDescription: String? {
         switch self {
-        case .repositoryUnavailable: "Git 저장소를 읽을 수 없습니다. 주소와 접근 권한을 확인하세요."
+        case .repositoryUnavailable: "Git 저장소를 읽을 수 없습니다. 비공개 GitHub 저장소는 저장소 접근에서 토큰을 확인해 주세요."
         case .missingDefaultBranch: "저장소의 기본 브랜치와 커밋을 확인할 수 없습니다."
         case .missingManifest: "기본 브랜치의 루트에 piece.json 파일이 필요합니다."
         case .invalidManifest: "piece.json 형식이 올바르지 않습니다. 모듈 선언을 확인하세요."
@@ -107,9 +109,16 @@ struct PieceInstaller: Sendable {
     private static let recordName = "installation.json"
     private static let runtimeName = "piece-runtime.dylib"
     let directory: URL
+    private let repositoryToken: @Sendable (GitHubPieceRepository) throws -> String?
 
-    init(directory: URL = URL.applicationSupportDirectory.appending(path: "peace piece/Pieces", directoryHint: .isDirectory)) {
+    init(
+        directory: URL = URL.applicationSupportDirectory.appending(path: "peace piece/Pieces", directoryHint: .isDirectory),
+        repositoryToken: @escaping @Sendable (GitHubPieceRepository) throws -> String? = {
+            try GitHubRepositoryCredentials().token(for: $0)
+        }
+    ) {
         self.directory = directory
+        self.repositoryToken = repositoryToken
     }
 
     func installedPieces() -> [InstalledPiece] {
@@ -140,15 +149,16 @@ struct PieceInstaller: Sendable {
     }
 
     func verify(_ piece: RegisteredPiece, requiresRuntime: Bool = true) throws -> PieceRevision {
-        try withVerifiedRepository(piece) { _, revision in
+        try withVerifiedRepository(piece) { _, revision, _ in
             if requiresRuntime && !revision.manifest.declaresRuntime { throw PieceInstallError.missingSourceBuild }
             return revision
         }
     }
 
     func remoteHead(for piece: RegisteredPiece) throws -> PieceHead {
+        let access = try githubAccess(for: piece)
         let result = try gitText(["ls-remote", "--symref", "--", piece.repositoryURL.absoluteString, "HEAD"],
-                                 in: FileManager.default.temporaryDirectory, onFailure: .repositoryUnavailable)
+                                 in: FileManager.default.temporaryDirectory, onFailure: .repositoryUnavailable, access: access)
         let refs = result.split(whereSeparator: \.isNewline).compactMap { line -> Substring? in
             let fields = line.split(separator: "\t")
             return fields.count == 2 && fields[1] == "HEAD" ? fields[0] : nil
@@ -176,10 +186,10 @@ struct PieceInstaller: Sendable {
     }
 
     func install(_ piece: RegisteredPiece, verified revision: PieceRevision) throws -> InstalledPiece {
-        try withVerifiedRepository(piece) { repository, current in
+        try withVerifiedRepository(piece) { repository, current, access in
             guard revision == current else { throw PieceInstallError.revisionChanged }
             let installed = InstalledPiece(repositoryID: piece.id, repositoryURL: piece.repositoryURL, revision: current)
-            return try withPreparedInstallation(installed, repository: repository) { staging, destination in
+            return try withPreparedInstallation(installed, repository: repository, token: access?.token) { staging, destination in
                 guard renamex_np(staging.path, destination.path, UInt32(RENAME_EXCL)) == 0 else {
                     if errno == EEXIST { throw PieceInstallError.conflictingID }
                     throw PieceInstallError.installationFailed
@@ -190,12 +200,12 @@ struct PieceInstaller: Sendable {
 
     func update(_ installed: InstalledPiece, from repository: RegisteredPiece, verified: PieceRevision) throws -> InstalledPiece {
         guard installed.repositoryID == repository.id else { throw PieceInstallError.installationChanged }
-        return try withVerifiedRepository(repository) { checkout, current in
+        return try withVerifiedRepository(repository) { checkout, current, access in
             guard current == verified else { throw PieceInstallError.revisionChanged }
             guard current.manifest.id == installed.id else { throw PieceInstallError.updateIDChanged }
             guard let version = current.manifest.version, version > installed.updateBaseline else { throw PieceInstallError.versionNotHigher }
             let replacement = InstalledPiece(repositoryID: repository.id, repositoryURL: repository.repositoryURL, revision: current)
-            return try withPreparedInstallation(replacement, repository: checkout) { staging, destination in
+            return try withPreparedInstallation(replacement, repository: checkout, token: access?.token) { staging, destination in
                 try withCurrentInstallation(installed, onFailure: .updateFailed) { _ in
                     guard renamex_np(staging.path, destination.path, UInt32(RENAME_SWAP)) == 0 else {
                         throw PieceInstallError.updateFailed
@@ -230,7 +240,7 @@ struct PieceInstaller: Sendable {
     }
 
     private func withPreparedInstallation(
-        _ piece: InstalledPiece, repository: URL, publish: (URL, URL) throws -> Void
+        _ piece: InstalledPiece, repository: URL, token: String?, publish: (URL, URL) throws -> Void
     ) throws -> InstalledPiece {
         let manifest = piece.revision.manifest
         guard manifest.declaresRuntime else { throw PieceInstallError.missingSourceBuild }
@@ -250,7 +260,7 @@ struct PieceInstaller: Sendable {
                     in: staging, onFailure: .archiveFailed)
         let runtime = Self.runtimeDirectory(in: staging, commit: revision.commit).appending(path: Self.runtimeName)
         var prepared = piece
-        prepared.runtimeOrigin = try prepareRuntime(manifest, repository: piece.repositoryURL, archive: archive,
+        prepared.runtimeOrigin = try prepareRuntime(manifest, repository: piece.repositoryURL, token: token, archive: archive,
                                                     in: staging, to: runtime)
         do {
             let data = try JSONEncoder().encode(prepared)
@@ -262,14 +272,14 @@ struct PieceInstaller: Sendable {
 
     /// Prefer the module's release runtime; build from source only when the release cannot be used.
     private func prepareRuntime(
-        _ manifest: PieceManifest, repository: URL?, archive: URL, in staging: URL, to runtime: URL
+        _ manifest: PieceManifest, repository: URL?, token: String?, archive: URL, in staging: URL, to runtime: URL
     ) throws -> PieceRuntimeOrigin {
         var releaseError: (any Error)?
         if let release = manifest.runtimeRelease, let version = manifest.version {
             do {
                 guard let repository else { throw PieceReleaseDownload.ReleaseError.unsupportedHost }
-                try release.download(repository: repository, version: version, in: staging, to: runtime)
-                try verifyRuntime(runtime, in: staging)
+                try release.download(repository: repository, version: version, token: token, in: staging, to: runtime)
+                try verifyRuntime(runtime, in: staging, needsSettings: manifest.runtimeSettings == true)
                 return .release
             } catch {
                 releaseError = error
@@ -281,7 +291,7 @@ struct PieceInstaller: Sendable {
         }
         do {
             try sourceBuild.build(from: archive, in: staging, to: runtime)
-            try verifyRuntime(runtime, in: staging)
+            try verifyRuntime(runtime, in: staging, needsSettings: manifest.runtimeSettings == true)
         } catch {
             guard let releaseError else { throw error }
             throw PieceRuntimeFallbackError(release: releaseError, source: error)
@@ -289,7 +299,7 @@ struct PieceInstaller: Sendable {
         return .source
     }
 
-    private func verifyRuntime(_ runtime: URL, in staging: URL) throws {
+    private func verifyRuntime(_ runtime: URL, in staging: URL, needsSettings: Bool) throws {
         _ = try run("/usr/bin/codesign", ["--verify", "--strict", runtime.path], in: staging, onFailure: .invalidRuntime)
         let architectures = try run("/usr/bin/lipo", ["-archs", runtime.path], in: staging, onFailure: .invalidRuntime)
         guard String(decoding: architectures, as: UTF8.self).split(whereSeparator: \.isWhitespace).contains("arm64") else {
@@ -298,7 +308,8 @@ struct PieceInstaller: Sendable {
         let data = try run("/usr/bin/nm", ["-arch", "arm64", "-gU", runtime.path], in: staging, onFailure: .invalidRuntime)
         let symbols = Set(String(decoding: data, as: UTF8.self).split(whereSeparator: \.isNewline)
             .compactMap { $0.split(whereSeparator: \.isWhitespace).last.map(String.init) })
-        guard ["version", "id", "start", "view", "stop"].allSatisfy({ symbols.contains("_peace_piece_runtime_\($0)") }) else {
+        let required = ["version", "id", "start", "view", "stop"] + (needsSettings ? ["settings_view"] : [])
+        guard required.allSatisfy({ symbols.contains("_peace_piece_runtime_\($0)") }) else {
             throw PieceInstallError.invalidRuntime
         }
     }
@@ -309,9 +320,10 @@ struct PieceInstaller: Sendable {
     }
 
     private func withVerifiedRepository<Result>(
-        _ piece: RegisteredPiece, use: (URL, PieceRevision) throws -> Result
+        _ piece: RegisteredPiece, use: (URL, PieceRevision, GitHubAccess?) throws -> Result
     ) throws -> Result {
         let files = FileManager.default
+        let access = try githubAccess(for: piece)
         let work = files.temporaryDirectory.appending(path: "peace-piece-\(UUID().uuidString)", directoryHint: .isDirectory)
         do {
             try files.createDirectory(at: work, withIntermediateDirectories: false)
@@ -322,7 +334,7 @@ struct PieceInstaller: Sendable {
 
         let repository = work.appending(path: "repository", directoryHint: .isDirectory)
         _ = try git(["clone", "--bare", "--single-branch", "--depth=1", "--no-tags", "--template=", "--",
-                     piece.repositoryURL.absoluteString, repository.path], in: work, onFailure: .repositoryUnavailable)
+                     piece.repositoryURL.absoluteString, repository.path], in: work, onFailure: .repositoryUnavailable, access: access)
         let branchRef = try gitText(["symbolic-ref", "HEAD"], in: repository, onFailure: .missingDefaultBranch)
         let prefix = "refs/heads/"
         guard branchRef.hasPrefix(prefix), branchRef.count > prefix.count else { throw PieceInstallError.missingDefaultBranch }
@@ -342,7 +354,7 @@ struct PieceInstaller: Sendable {
             throw PieceInstallError.missingBuildManifest
         }
 
-        return try use(repository, PieceRevision(manifest: manifest, branch: branch, commit: commit))
+        return try use(repository, PieceRevision(manifest: manifest, branch: branch, commit: commit), access)
     }
 
     private func hasRegularFile(_ path: String, at commit: String, in repository: URL) throws -> Bool {
@@ -351,26 +363,53 @@ struct PieceInstaller: Sendable {
         return (entry.hasPrefix("100644 blob ") || entry.hasPrefix("100755 blob ")) && entry.hasSuffix("\t\(path)\0")
     }
 
-    private func gitText(_ arguments: [String], in directory: URL, onFailure: PieceInstallError) throws -> String {
-        String(decoding: try git(arguments, in: directory, onFailure: onFailure), as: UTF8.self)
+    private struct GitHubAccess {
+        let url: URL
+        let token: String
+
+        var environment: [String: String] {
+            let credential = Data("x-access-token:\(token)".utf8).base64EncodedString()
+            return [
+                "GIT_CONFIG_COUNT": "2",
+                "GIT_CONFIG_KEY_0": "http.\(url.absoluteString).extraHeader",
+                "GIT_CONFIG_VALUE_0": "Authorization: Basic \(credential)",
+                "GIT_CONFIG_KEY_1": "http.followRedirects",
+                "GIT_CONFIG_VALUE_1": "false"
+            ]
+        }
+    }
+
+    private func githubAccess(for piece: RegisteredPiece) throws -> GitHubAccess? {
+        guard let github = GitHubPieceRepository(piece.repositoryURL.absoluteString),
+              let token = try repositoryToken(github)
+        else { return nil }
+        return GitHubAccess(url: piece.repositoryURL, token: token)
+    }
+
+    private func gitText(_ arguments: [String], in directory: URL, onFailure: PieceInstallError, access: GitHubAccess? = nil) throws -> String {
+        String(decoding: try git(arguments, in: directory, onFailure: onFailure, access: access), as: UTF8.self)
             .trimmingCharacters(in: .newlines)
     }
 
-    private func git(_ arguments: [String], in directory: URL, onFailure: PieceInstallError) throws -> Data {
+    private func git(_ arguments: [String], in directory: URL, onFailure: PieceInstallError, access: GitHubAccess? = nil) throws -> Data {
         try run("/usr/bin/git", ["--literal-pathspecs", "-c", "protocol.allow=never", "-c", "protocol.http.allow=always",
                                 "-c", "protocol.https.allow=always", "-c", "core.hooksPath=/dev/null",
                                 "-c", "http.lowSpeedLimit=1", "-c", "http.lowSpeedTime=30"] + arguments,
-                in: directory, onFailure: onFailure)
+                in: directory, onFailure: onFailure, environment: access?.environment ?? [:])
     }
 
-    private func run(_ executable: String, _ arguments: [String], in directory: URL, onFailure: PieceInstallError) throws -> Data {
+    private func run(
+        _ executable: String, _ arguments: [String], in directory: URL, onFailure: PieceInstallError,
+        environment: [String: String] = [:]
+    ) throws -> Data {
         let process = Process()
         let output = Pipe()
         process.executableURL = URL(fileURLWithPath: executable)
         process.arguments = arguments
         process.currentDirectoryURL = directory
-        process.environment = ["PATH": "/usr/bin:/bin", "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null",
-                               "GIT_TERMINAL_PROMPT": "0", "GIT_ASKPASS": "/usr/bin/false"]
+        let base = ["PATH": "/usr/bin:/bin", "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null",
+                    "GIT_TERMINAL_PROMPT": "0", "GIT_ASKPASS": "/usr/bin/false"]
+        process.environment = base.merging(environment) { _, value in value }
         process.standardInput = FileHandle.nullDevice
         process.standardOutput = output
         process.standardError = FileHandle.nullDevice

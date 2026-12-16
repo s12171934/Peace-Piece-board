@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import PeacePieceCore
 
 /// A runtime the module repository builds itself and publishes as a GitHub release asset.
 /// The release tag is `v<version>` for the `version` declared in the same `piece.json`.
@@ -14,16 +15,14 @@ struct PieceReleaseDownload: Codable, Equatable, Sendable {
 
     static func tag(for version: PieceVersion) -> String { "v\(version)" }
 
-    func download(repository: URL, version: PieceVersion, in staging: URL, to runtime: URL) throws {
-        guard let (owner, name) = Self.gitHubRepository(repository) else { throw ReleaseError.unsupportedHost }
+    func download(repository: URL, version: PieceVersion, token: String?, in staging: URL, to runtime: URL) throws {
+        guard let github = GitHubPieceRepository(repository.absoluteString) else { throw ReleaseError.unsupportedHost }
+        let api = URL(string: "https://api.github.com")!.appending(path: "repos/\(github.id)/releases")
         let tag = Self.tag(for: version)
-        guard let encodedTag = tag.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed),
-              let api = URL(string: "https://api.github.com/repos/\(owner)/\(name)/releases/tags/\(encodedTag)") else {
-            throw ReleaseError.missingRelease(tag)
-        }
         let metadata = staging.appending(path: "release.json")
         defer { try? FileManager.default.removeItem(at: metadata) }
-        guard try fetch(api, to: metadata, in: staging, accept: "application/vnd.github+json", maximumBytes: 1 << 20) else {
+        guard try fetch(api.appending(path: "tags/\(tag)"), to: metadata, in: staging,
+                        accept: "application/vnd.github+json", token: token, maximumBytes: 1 << 20) else {
             throw ReleaseError.missingRelease(tag)
         }
         let decoder = JSONDecoder()
@@ -34,13 +33,23 @@ struct PieceReleaseDownload: Codable, Equatable, Sendable {
         guard !release.draft, let entry = release.assets.first(where: { $0.name == asset }) else {
             throw ReleaseError.missingAsset(tag, asset)
         }
-        guard entry.size > 0, entry.size <= Self.maximumBytes,
-              let source = URL(string: entry.browserDownloadUrl), source.scheme == "https" else {
+        guard entry.size > 0, entry.size <= Self.maximumBytes else {
             throw ReleaseError.invalidAsset(asset)
+        }
+        let source: URL
+        if token != nil {
+            guard let id = entry.id, id > 0 else { throw ReleaseError.invalidAsset(asset) }
+            source = api.appending(path: "assets/\(id)")
+        } else {
+            guard let publicURL = URL(string: entry.browserDownloadUrl), publicURL.scheme == "https" else {
+                throw ReleaseError.invalidAsset(asset)
+            }
+            source = publicURL
         }
 
         try FileManager.default.createDirectory(at: runtime.deletingLastPathComponent(), withIntermediateDirectories: true)
-        guard try fetch(source, to: runtime, in: staging, accept: "application/octet-stream", maximumBytes: Self.maximumBytes) else {
+        guard try fetch(source, to: runtime, in: staging, accept: "application/octet-stream", token: token,
+                        maximumBytes: Self.maximumBytes) else {
             throw ReleaseError.missingAsset(tag, asset)
         }
         let data = try Data(contentsOf: runtime, options: .mappedIfSafe)
@@ -53,24 +62,13 @@ struct PieceReleaseDownload: Codable, Equatable, Sendable {
         try run("/usr/bin/codesign", ["--force", "--sign", "-", "--timestamp=none", runtime.path], in: staging)
     }
 
-    /// Accepts `https://github.com/<owner>/<repo>` with an optional `.git` suffix.
-    static func gitHubRepository(_ url: URL) -> (owner: String, name: String)? {
-        guard url.scheme?.lowercased() == "https", url.host?.lowercased() == "github.com" else { return nil }
-        let parts = url.path.split(separator: "/").map(String.init)
-        guard parts.count == 2 else { return nil }
-        let name = parts[1].hasSuffix(".git") ? String(parts[1].dropLast(4)) : parts[1]
-        let allowed = #"\A[A-Za-z0-9._-]{1,100}\z"#
-        guard parts[0].range(of: allowed, options: .regularExpression) != nil,
-              name.range(of: allowed, options: .regularExpression) != nil else { return nil }
-        return (parts[0], name)
-    }
-
     private struct Release: Decodable {
         let draft: Bool
         let assets: [Asset]
     }
 
     private struct Asset: Decodable {
+        let id: Int?
         let name: String
         let size: Int
         let browserDownloadUrl: String
@@ -92,21 +90,39 @@ struct PieceReleaseDownload: Codable, Equatable, Sendable {
     }
 
     /// Returns false for HTTP 404 so callers can report a missing release; throws for other failures.
-    private func fetch(_ url: URL, to file: URL, in directory: URL, accept: String, maximumBytes: Int) throws -> Bool {
+    private func fetch(
+        _ url: URL, to file: URL, in directory: URL, accept: String, token: String?, maximumBytes: Int
+    ) throws -> Bool {
         let process = Process()
         let output = Pipe()
+        let input = token.map { _ in Pipe() }
         process.executableURL = URL(fileURLWithPath: "/usr/bin/curl")
-        process.arguments = ["--silent", "--show-error", "--location", "--proto", "=https", "--proto-redir", "=https",
+        var arguments = ["--disable", "--silent", "--show-error", "--location", "--proto", "=https", "--proto-redir", "=https",
                              "--connect-timeout", "20", "--max-time", "300", "--max-filesize", String(maximumBytes),
                              "--header", "Accept: \(accept)", "--header", "X-GitHub-Api-Version: 2022-11-28",
-                             "--user-agent", "peace-piece-board", "--output", file.path,
-                             "--write-out", "%{http_code}", "--", url.absoluteString]
+                             "--user-agent", "peace-piece-board", "--output", file.path, "--write-out", "%{http_code}"]
+        if input != nil {
+            guard url.host == "api.github.com" else { throw ReleaseError.unsupportedHost }
+            arguments += ["--header", "@-"]
+        }
+        process.arguments = arguments + ["--", url.absoluteString]
         process.currentDirectoryURL = directory
         process.environment = ["PATH": "/usr/bin:/bin"]
-        process.standardInput = FileHandle.nullDevice
+        if let input { process.standardInput = input }
+        else { process.standardInput = FileHandle.nullDevice }
         process.standardOutput = output
         process.standardError = FileHandle.nullDevice
         do { try process.run() } catch { throw ReleaseError.failed }
+        if let token, let input {
+            defer { try? input.fileHandleForWriting.close() }
+            do {
+                try input.fileHandleForWriting.write(contentsOf: Data("Authorization: Bearer \(token)\n".utf8))
+            } catch {
+                if process.isRunning { process.terminate() }
+                process.waitUntilExit()
+                throw ReleaseError.failed
+            }
+        }
         let status = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
         process.waitUntilExit()
         if status == "404" {

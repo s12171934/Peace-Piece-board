@@ -1,65 +1,40 @@
 import Foundation
-
-struct PieceSidebar: Codable, Equatable, Sendable {
-    let icon: String?
-    let visibleByDefault: Bool?
-}
-
-struct PieceToggle: Codable, Equatable, Identifiable, Sendable {
-    let key: String
-    let title: String
-    let defaultValue: Bool
-
-    var id: String { key }
-
-    var isValid: Bool {
-        !key.isEmpty && key.utf8.count <= 255 && key != "." && key != ".."
-            && !key.contains(where: { "/\\:\0".contains($0) })
-            && !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-    }
-}
-
-struct PiecePresentation: Codable, Equatable, Sendable {
-    let sidebar: PieceSidebar?
-    let settings: [PieceToggle]?
-
-    static let empty = PiecePresentation(sidebar: nil, settings: nil)
-
-    var toggles: [PieceToggle] { settings ?? [] }
-
-    var isValid: Bool {
-        toggles.allSatisfy(\.isValid) && Set(toggles.map { $0.key.lowercased() }).count == toggles.count
-    }
-}
+import PeacePieceCore
 
 struct PieceConfiguration {
     let presentation: PiecePresentation
-    var values: [String: Bool]
+    var settings: PieceSettingValues
 }
 
 extension PieceInstaller {
     func configuration(for piece: InstalledPiece) -> PieceConfiguration {
         let presentation = piece.revision.manifest.presentation ?? localPresentation(for: piece) ?? .empty
         let directory = settingsDirectory(for: piece)
-        let values = presentation.toggles.map { toggle in
+        let values = presentation.toggles.compactMap { toggle -> (String, Bool)? in
             let url = directory.appending(path: toggle.key, directoryHint: .notDirectory)
             let stored = try? String(contentsOf: url, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)
-            let value: Bool
             switch stored {
-            case "true": value = true
-            case "false": value = false
-            default: value = toggle.defaultValue
+            case "true": return (toggle.key, true)
+            case "false": return (toggle.key, false)
+            default: return nil
             }
-            return (toggle.key, value)
         }
-        return PieceConfiguration(presentation: presentation, values: Dictionary(uniqueKeysWithValues: values))
+        return PieceConfiguration(
+            presentation: presentation,
+            settings: PieceSettingValues(toggles: presentation.toggles, overrides: Dictionary(uniqueKeysWithValues: values))
+        )
     }
 
     func write(_ value: Bool, for toggle: PieceToggle, in piece: InstalledPiece) throws {
         let directory = settingsDirectory(for: piece)
+        let file = directory.appending(path: toggle.key, directoryHint: .notDirectory)
+        if value == toggle.defaultValue {
+            do { try FileManager.default.removeItem(at: file) }
+            catch let error as CocoaError where error.code == .fileNoSuchFile {}
+            return
+        }
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        try Data((value ? "true" : "false").utf8)
-            .write(to: directory.appending(path: toggle.key, directoryHint: .notDirectory), options: .atomic)
+        try Data((value ? "true" : "false").utf8).write(to: file, options: .atomic)
     }
 
     private func localPresentation(for piece: InstalledPiece) -> PiecePresentation? {
