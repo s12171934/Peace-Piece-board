@@ -104,10 +104,61 @@ final class PieceRuntime {
     }
 }
 
+/// Hosts a piece view and reports the minimum size its Auto Layout constraints require,
+/// so SwiftUI carries it up to the window's content minimum (and grows the window) instead of squeezing the piece.
+final class PieceSurfaceContainer: NSView {
+    let surface: NSView
+    private(set) var minimumSize: CGSize = .zero
+
+    init(surface: NSView) {
+        self.surface = surface
+        super.init(frame: .zero)
+        surface.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(surface)
+        NSLayoutConstraint.activate([
+            surface.leadingAnchor.constraint(equalTo: leadingAnchor),
+            surface.trailingAnchor.constraint(equalTo: trailingAnchor),
+            surface.topAnchor.constraint(equalTo: topAnchor),
+            surface.bottomAnchor.constraint(equalTo: bottomAnchor),
+        ])
+        minimumSize = Self.measure(surface)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    private static func measure(_ view: NSView) -> CGSize {
+        let size = view.fittingSize
+        return CGSize(width: size.width.isFinite ? ceil(max(0, size.width)) : 0,
+                      height: size.height.isFinite ? ceil(max(0, size.height)) : 0)
+    }
+
+    // A piece may change its minimum (for example by collapsing a panel); re-report it to SwiftUI.
+    override func layout() {
+        super.layout()
+        let measured = Self.measure(surface)
+        if measured != minimumSize {
+            minimumSize = measured
+            invalidateIntrinsicContentSize()
+        }
+    }
+}
+
 struct PieceRuntimeSurface: NSViewRepresentable {
     let runtime: PieceRuntime
     let theme: PieceTheme
 
-    func makeNSView(context: Context) -> NSView { runtime.surface }
-    func updateNSView(_ nsView: NSView, context: Context) { runtime.applyTheme(theme) }
+    func makeNSView(context: Context) -> PieceSurfaceContainer { PieceSurfaceContainer(surface: runtime.surface) }
+    func updateNSView(_ nsView: PieceSurfaceContainer, context: Context) { runtime.applyTheme(theme) }
+
+    static func dismantleNSView(_ nsView: PieceSurfaceContainer, coordinator: ()) {
+        nsView.surface.removeFromSuperview()
+    }
+
+    /// Never propose less than the piece's Auto Layout minimum; take all extra space otherwise.
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: PieceSurfaceContainer, context: Context) -> CGSize? {
+        let minimum = nsView.minimumSize
+        return CGSize(width: max(minimum.width, proposal.width.map { $0.isFinite ? $0 : minimum.width } ?? minimum.width),
+                      height: max(minimum.height, proposal.height.map { $0.isFinite ? $0 : minimum.height } ?? minimum.height))
+    }
 }

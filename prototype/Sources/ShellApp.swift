@@ -11,13 +11,17 @@ struct ShellApp: App {
 
     var body: some Scene {
         Window("보드", id: "main") {
-            ShellView()
+            // A fixed floor beside the content, not `.frame(minWidth:)`: that frame would report 780
+            // even when an open piece needs more, hiding the piece's minimum from the window.
+            ZStack {
+                Color.clear.frame(width: 780, height: 540)
+                ShellView()
+            }
                 .environmentObject(store)
                 .preferredColorScheme(store.themeMode.colorScheme ?? systemScheme)
                 .onReceive(NSApp.publisher(for: \.effectiveAppearance)) { appearance in
                     systemScheme = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? .dark : .light
                 }
-                .frame(minWidth: 780, minHeight: 540)
         }
         .defaultSize(width: 960, height: 680)
         .windowResizability(.contentMinSize)
