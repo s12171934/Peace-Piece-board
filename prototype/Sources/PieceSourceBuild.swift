@@ -45,15 +45,20 @@ struct PieceSourceBuild: Codable, Equatable, Sendable {
         _ = try run(cargo, ["check"] + buildOptions, in: staging, environment: environment, phase: "코드 검증")
         let build = try run(cargo, ["build", "--message-format=json-render-diagnostics"] + buildOptions,
                             in: staging, environment: environment, phase: "런타임 빌드")
-        let artifacts = String(decoding: build, as: UTF8.self).split(whereSeparator: \.isNewline)
-            .compactMap { try? decoder.decode(CargoArtifact.self, from: Data($0.utf8)) }
-            .filter { $0.reason == "compiler-artifact" && Self.matches(manifest, path: $0.manifestPath) && $0.target.isDynamicLibrary }
-            .flatMap(\.filenames)
-            .map { URL(fileURLWithPath: $0).resolvingSymlinksInPath() }
-            .filter { $0.pathExtension == "dylib" && Self.isInside($0, directory: target) }
-        let libraries = Set(artifacts)
+        let lines: [Substring] = String(decoding: build, as: UTF8.self).split(whereSeparator: \.isNewline)
+        var libraries = Set<URL>()
+        for line in lines {
+            guard let artifact = try? decoder.decode(CargoArtifact.self, from: Data(line.utf8)),
+                  artifact.reason == "compiler-artifact", artifact.target.isDynamicLibrary,
+                  Self.matches(manifest, path: artifact.manifestPath) else { continue }
+            for filename in artifact.filenames {
+                let file = URL(fileURLWithPath: filename).resolvingSymlinksInPath()
+                if file.pathExtension == "dylib" && Self.isInside(file, directory: target) { libraries.insert(file) }
+            }
+        }
+        let keys: Set<URLResourceKey> = [.isRegularFileKey]
         guard libraries.count == 1, let library = libraries.first,
-              (try? library.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true else { throw BuildError.missingLibrary }
+              (try? library.resourceValues(forKeys: keys).isRegularFile) == true else { throw BuildError.missingLibrary }
 
         try files.createDirectory(at: runtime.deletingLastPathComponent(), withIntermediateDirectories: true)
         try files.copyItem(at: library, to: runtime)
