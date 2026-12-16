@@ -7,6 +7,7 @@ struct PieceManifest: Codable, Equatable, Sendable {
     let title: String
     let entryPoint: String
     var version: PieceVersion?
+    let runtimeRelease: PieceReleaseDownload?
     let runtimeBuild: PieceSourceBuild?
     let presentation: PiecePresentation?
 
@@ -16,11 +17,15 @@ struct PieceManifest: Codable, Equatable, Sendable {
             && !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             && entryPoint != "piece.json"
             && Self.isRelativeFile(entryPoint)
+            && (runtimeRelease.map { $0.isValid && version != nil } ?? true)
             && (runtimeBuild.map { Self.isRelativeFile($0.manifestPath) && $0.manifestPath.split(separator: "/").last == "Cargo.toml" } ?? true)
             && (presentation?.isValid ?? true)
     }
 
     var versionLabel: String { version.map { "버전 \($0)" } ?? "버전 미지정" }
+
+    /// A piece must ship a prebuilt runtime, a source build, or both (the source build is the fallback).
+    var declaresRuntime: Bool { runtimeRelease != nil || runtimeBuild != nil }
 
     private static func isRelativeFile(_ filename: String) -> Bool {
         let path = filename.split(separator: "/", omittingEmptySubsequences: false)
@@ -42,10 +47,18 @@ struct PieceHead: Equatable, Sendable {
     let commit: String
 }
 
+enum PieceRuntimeOrigin: String, Codable, Sendable {
+    /// Downloaded from the module's GitHub release.
+    case release
+    /// Built on this Mac from the verified source, because no release runtime was declared or available.
+    case source
+}
+
 struct InstalledPiece: Codable, Equatable, Identifiable, Sendable {
     let repositoryID: URL
     let repositoryURL: URL?
     let revision: PieceRevision
+    var runtimeOrigin: PieceRuntimeOrigin? = nil
 
     var id: String { revision.manifest.id }
     var updateBaseline: PieceVersion { revision.manifest.version ?? .zero }
@@ -64,7 +77,7 @@ enum PieceInstallError: LocalizedError {
         case .invalidManifest: "piece.json 형식이 올바르지 않습니다. 모듈 선언을 확인하세요."
         case .missingEntryPoint: "piece.json에 지정한 진입 파일이 기본 브랜치에 없습니다."
         case .missingBuildManifest: "piece.json에 지정한 Cargo.toml이 기본 브랜치에 없습니다."
-        case .missingSourceBuild: "piece.json에 소스 빌드 설정(runtimeBuild)이 필요합니다."
+        case .missingSourceBuild: "piece.json에 릴리스 실행 파일(runtimeRelease) 또는 소스 빌드(runtimeBuild) 선언이 필요합니다."
         case .revisionChanged: "검증 후 기본 브랜치가 변경됐습니다. 다시 검증하세요."
         case .conflictingID: "같은 ID의 피스가 이미 설치되어 있습니다."
         case .archiveFailed: "검증한 커밋의 설치 파일을 만들 수 없습니다."
@@ -76,6 +89,15 @@ enum PieceInstallError: LocalizedError {
         case .updateFailed: "새 버전으로 교체할 수 없어 현재 버전을 유지합니다."
         case .removalFailed: "설치한 피스를 제거할 수 없습니다."
         }
+    }
+}
+
+struct PieceRuntimeFallbackError: LocalizedError {
+    let release: any Error
+    let source: any Error
+
+    var errorDescription: String? {
+        "\(release.localizedDescription) 소스 빌드로 대신하려 했지만 실패했습니다. \(source.localizedDescription)"
     }
 }
 
@@ -113,12 +135,13 @@ struct PieceInstaller: Sendable {
         var manifest = piece.revision.manifest
         manifest.version = version
         let revision = PieceRevision(manifest: manifest, branch: piece.revision.branch, commit: piece.revision.commit)
-        return InstalledPiece(repositoryID: piece.repositoryID, repositoryURL: piece.repositoryURL, revision: revision)
+        return InstalledPiece(repositoryID: piece.repositoryID, repositoryURL: piece.repositoryURL, revision: revision,
+                              runtimeOrigin: piece.runtimeOrigin)
     }
 
-    func verify(_ piece: RegisteredPiece, requiresBuild: Bool = true) throws -> PieceRevision {
+    func verify(_ piece: RegisteredPiece, requiresRuntime: Bool = true) throws -> PieceRevision {
         try withVerifiedRepository(piece) { _, revision in
-            if requiresBuild && revision.manifest.runtimeBuild == nil { throw PieceInstallError.missingSourceBuild }
+            if requiresRuntime && !revision.manifest.declaresRuntime { throw PieceInstallError.missingSourceBuild }
             return revision
         }
     }
@@ -156,13 +179,12 @@ struct PieceInstaller: Sendable {
         try withVerifiedRepository(piece) { repository, current in
             guard revision == current else { throw PieceInstallError.revisionChanged }
             let installed = InstalledPiece(repositoryID: piece.id, repositoryURL: piece.repositoryURL, revision: current)
-            try withPreparedInstallation(installed, repository: repository) { staging, destination in
+            return try withPreparedInstallation(installed, repository: repository) { staging, destination in
                 guard renamex_np(staging.path, destination.path, UInt32(RENAME_EXCL)) == 0 else {
                     if errno == EEXIST { throw PieceInstallError.conflictingID }
                     throw PieceInstallError.installationFailed
                 }
             }
-            return installed
         }
     }
 
@@ -173,14 +195,13 @@ struct PieceInstaller: Sendable {
             guard current.manifest.id == installed.id else { throw PieceInstallError.updateIDChanged }
             guard let version = current.manifest.version, version > installed.updateBaseline else { throw PieceInstallError.versionNotHigher }
             let replacement = InstalledPiece(repositoryID: repository.id, repositoryURL: repository.repositoryURL, revision: current)
-            try withPreparedInstallation(replacement, repository: checkout) { staging, destination in
+            return try withPreparedInstallation(replacement, repository: checkout) { staging, destination in
                 try withCurrentInstallation(installed, onFailure: .updateFailed) { _ in
                     guard renamex_np(staging.path, destination.path, UInt32(RENAME_SWAP)) == 0 else {
                         throw PieceInstallError.updateFailed
                     }
                 }
             }
-            return replacement
         }
     }
 
@@ -210,8 +231,9 @@ struct PieceInstaller: Sendable {
 
     private func withPreparedInstallation(
         _ piece: InstalledPiece, repository: URL, publish: (URL, URL) throws -> Void
-    ) throws {
-        guard let sourceBuild = piece.revision.manifest.runtimeBuild else { throw PieceInstallError.missingSourceBuild }
+    ) throws -> InstalledPiece {
+        let manifest = piece.revision.manifest
+        guard manifest.declaresRuntime else { throw PieceInstallError.missingSourceBuild }
         let files = FileManager.default
         let destination = directory.appending(path: piece.id, directoryHint: .isDirectory)
         let staging = directory.appending(path: ".\(UUID().uuidString)", directoryHint: .isDirectory)
@@ -227,17 +249,52 @@ struct PieceInstaller: Sendable {
         _ = try run("/usr/bin/tar", ["-tf", archive.path, "--", Self.manifestName, revision.manifest.entryPoint],
                     in: staging, onFailure: .archiveFailed)
         let runtime = Self.runtimeDirectory(in: staging, commit: revision.commit).appending(path: Self.runtimeName)
-        try sourceBuild.build(from: archive, in: staging, to: runtime)
-        try verifyRuntime(runtime, in: staging)
+        var prepared = piece
+        prepared.runtimeOrigin = try prepareRuntime(manifest, repository: piece.repositoryURL, archive: archive,
+                                                    in: staging, to: runtime)
         do {
-            let data = try JSONEncoder().encode(piece)
+            let data = try JSONEncoder().encode(prepared)
             try data.write(to: staging.appending(path: Self.recordName), options: .atomic)
         } catch { throw PieceInstallError.installationFailed }
         try publish(staging, destination)
+        return prepared
+    }
+
+    /// Prefer the module's release runtime; build from source only when the release cannot be used.
+    private func prepareRuntime(
+        _ manifest: PieceManifest, repository: URL?, archive: URL, in staging: URL, to runtime: URL
+    ) throws -> PieceRuntimeOrigin {
+        var releaseError: (any Error)?
+        if let release = manifest.runtimeRelease, let version = manifest.version {
+            do {
+                guard let repository else { throw PieceReleaseDownload.ReleaseError.unsupportedHost }
+                try release.download(repository: repository, version: version, in: staging, to: runtime)
+                try verifyRuntime(runtime, in: staging)
+                return .release
+            } catch {
+                releaseError = error
+                try? FileManager.default.removeItem(at: runtime)
+            }
+        }
+        guard let sourceBuild = manifest.runtimeBuild else {
+            throw releaseError ?? PieceInstallError.missingSourceBuild
+        }
+        do {
+            try sourceBuild.build(from: archive, in: staging, to: runtime)
+            try verifyRuntime(runtime, in: staging)
+        } catch {
+            guard let releaseError else { throw error }
+            throw PieceRuntimeFallbackError(release: releaseError, source: error)
+        }
+        return .source
     }
 
     private func verifyRuntime(_ runtime: URL, in staging: URL) throws {
         _ = try run("/usr/bin/codesign", ["--verify", "--strict", runtime.path], in: staging, onFailure: .invalidRuntime)
+        let architectures = try run("/usr/bin/lipo", ["-archs", runtime.path], in: staging, onFailure: .invalidRuntime)
+        guard String(decoding: architectures, as: UTF8.self).split(whereSeparator: \.isWhitespace).contains("arm64") else {
+            throw PieceInstallError.invalidRuntime
+        }
         let data = try run("/usr/bin/nm", ["-arch", "arm64", "-gU", runtime.path], in: staging, onFailure: .invalidRuntime)
         let symbols = Set(String(decoding: data, as: UTF8.self).split(whereSeparator: \.isNewline)
             .compactMap { $0.split(whereSeparator: \.isWhitespace).last.map(String.init) })

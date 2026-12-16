@@ -164,7 +164,7 @@ classDiagram
 | 데이터 | 저장 위치와 수명 | 사용하는 곳 |
 | --- | --- | --- |
 | 등록한 피스 | `UserDefaults`의 `shell.pieceRepositories`. 입력한 저장소 주소에서 표시 이름을 가져온다. | 둘러보기 |
-| 설치한 피스 | `~/Library/Application Support/peace piece/Pieces/<id>/`의 `source.tar`와 `installation.json`. 기본 브랜치와 커밋을 기록하고, 피스의 실행 파일은 해당 커밋의 `runtime/` 하위에 저장한다. | 홈, 둘러보기, 피스 실행 |
+| 설치한 피스 | `~/Library/Application Support/peace piece/Pieces/<id>/`의 `source.tar`와 `installation.json`. 기본 브랜치와 커밋, 실행 파일을 준비한 경로(릴리스·소스 빌드)를 기록하고, 피스의 실행 파일은 해당 커밋의 `runtime/` 하위에 저장한다. | 홈, 둘러보기, 피스 실행 |
 | 사이드바 순서 | `UserDefaults`의 `shell.menuOrder`. 읽을 때 이전 버전의 경로와 중복 항목을 건너뛴다. | 보드 설정, 사이드바 |
 | 화면 모드와 팔레트 | `shell.themeMode`, `shell.palette.light`, `shell.palette.dark`. 화면 모드와 밝기별 색을 각각 저장한다. | 보드 설정, 보드 전체 |
 | 현재 화면 | `ShellStore.page`의 실행 세션 상태. 다시 실행하면 홈에서 시작한다. | 사이드바 선택, 보드 본문 |

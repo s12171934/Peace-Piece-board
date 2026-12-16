@@ -21,11 +21,12 @@
   "title": "예시 피스",
   "version": "0.0.1",
   "entryPoint": "src/lib.rs",
+  "runtimeRelease": { "asset": "piece-runtime.dylib" },
   "runtimeBuild": { "manifestPath": "Cargo.toml" }
 }
 ```
 
-`schemaVersion`은 선언 형식의 버전이다. 현재 지원 값은 `1`이다. `id`는 소문자 영문 또는 숫자로 시작하며 소문자 영문, 숫자, 점, 밑줄, 하이픈을 포함할 수 있다. 길이는 최대 128자다. `title`은 홈에 표시하는 이름이다. `version`은 `0.0.0` 형식의 피스 버전이다. `entryPoint`와 `runtimeBuild.manifestPath`는 저장소 루트 기준 상대 경로다.
+`schemaVersion`은 선언 형식의 버전이다. 현재 지원 값은 `1`이다. `id`는 소문자 영문 또는 숫자로 시작하며 소문자 영문, 숫자, 점, 밑줄, 하이픈을 포함할 수 있다. 길이는 최대 128자다. `title`은 홈에 표시하는 이름이다. `version`은 `0.0.0` 형식의 피스 버전이다. `entryPoint`와 `runtimeBuild.manifestPath`는 저장소 루트 기준 상대 경로다. `runtimeRelease`와 `runtimeBuild` 중 하나 이상을 선언해야 한다([실행 파일 배포](#실행-파일-배포)).
 
 #### 사이드바와 피스 설정
 
@@ -44,15 +45,28 @@
 
 #### 업데이트와 설치 해제
 
-**업데이트 확인**은 원격 기본 브랜치의 `piece.json`에서 버전을 읽는다. 세 숫자를 앞에서부터 비교해 원격 버전이 더 높을 때만 업데이트할 수 있다. 이전 버전의 설치 기록과 소스에 모두 버전이 비어 있으면 `0.0.0`을 기준으로 삼는다. **업데이트**는 검증한 커밋의 소스를 다시 확인하고 빌드한 뒤 설치 폴더를 교체한다. 검증 또는 빌드가 실패하면 기존 설치를 유지한다.
+**업데이트 확인**은 원격 기본 브랜치의 `piece.json`에서 버전을 읽는다. 세 숫자를 앞에서부터 비교해 원격 버전이 더 높을 때만 업데이트할 수 있다. 이전 버전의 설치 기록과 소스에 모두 버전이 비어 있으면 `0.0.0`을 기준으로 삼는다. **업데이트**는 검증한 커밋을 다시 확인하고 설치와 같은 순서로 실행 파일을 준비한 뒤 설치 폴더를 교체한다. 검증 또는 실행 파일 준비가 실패하면 기존 설치를 유지한다.
 
 **피스 자동 업데이트**는 앱을 열 때와 실행 중 1시간마다 같은 절차를 수행한다. 사용 중인 피스는 닫힌 뒤 적용한다. **설치 해제**는 설치 패키지를 제거하며 별도 데이터 폴더의 설정과 작업 데이터를 보존한다. 설치 상태가 없는 피스는 **등록 해제**로 둘러보기에서 뺄 수 있다.
 
 새로 설치한 피스는 **꺼짐**으로 시작한다. **끄기**는 열린 피스를 닫고 사이드바 항목을 숨긴다. 이전 앱 버전에서 설치한 피스는 첫 갱신 시 **켜짐**으로 표시된다.
 
+### 실행 파일 배포
+
+모듈은 실행 파일을 직접 빌드해 GitHub 릴리스로 배포한다. 보드는 이를 내려받아 설치하므로 설치하는 Mac에 Rust나 Cargo가 필요 없다. 소스 빌드는 모듈이 릴리스를 올리지 못했을 때를 위한 우회로로 남긴다. 모듈은 두 선언을 함께 유지한다.
+
+| 선언 | 보드가 하는 일 |
+| --- | --- |
+| `runtimeRelease.asset` | `.dylib`로 끝나는 파일 이름이다. `version`이 필요하다. 보드는 `github.com` 저장소의 `v<version>` 태그 릴리스에서 이 이름의 자산을 HTTPS로 받는다. 크기(최대 128MB)와 GitHub가 기록한 SHA-256을 확인하고 이 Mac에서 다시 로컬 서명한다. |
+| `runtimeBuild.manifestPath` | Apple Silicon용 macOS `cdylib`를 선언한 `Cargo.toml`이다. 릴리스를 선언하지 않았거나 받지 못하면(릴리스·자산 없음, 체크섬 불일치, 실행 인터페이스 불일치, 네트워크 오류) 보드가 검증한 커밋의 소스를 Cargo로 빌드한다. 이 경우에만 Rust와 Cargo가 필요하다. |
+
+두 경로 모두 결과물을 같은 기준으로 검사한다. 로컬 서명이 유효하고, `arm64` 아키텍처를 포함하며, 필수 함수 `version`·`id`·`start`·`view`·`stop`을 내보내야 한다. 둘 다 실패하면 두 실패 이유를 함께 표시하고 기존 설치를 유지한다. 홈의 피스 정보에는 실행 파일을 어느 경로로 준비했는지(**릴리스**·**소스 빌드**) 표시한다.
+
+릴리스는 [`templates/piece-release.yml`](../templates/piece-release.yml)을 모듈 저장소의 `.github/workflows/`에 복사해 만든다. `piece.json`의 `version`을 올린 커밋에 같은 값의 태그(`v0.0.5`)를 붙여 push하면, 워크플로가 태그와 버전이 같은지 확인한다. 이어서 macOS 러너에서 `cargo build --locked --release`로 빌드하고 필수 함수를 검사한 뒤 `runtimeRelease.asset` 이름으로 릴리스에 올린다. 보드는 기본 브랜치의 `piece.json`이 가리키는 버전의 릴리스를 받으므로, 버전을 올렸다면 태그 릴리스가 올라간 뒤에 업데이트를 확인해야 한다. 그전에 업데이트하면 소스 빌드로 대신한다.
+
 ### 피스 실행 인터페이스
 
-모듈 저장소는 런타임 소스, Cargo 선언, 잠금 파일을 관리한다. `runtimeBuild.manifestPath`는 Apple Silicon용 macOS `cdylib`를 선언한 `Cargo.toml`을 가리킨다. 보드는 빌드한 실행 파일을 `~/Library/Application Support/peace piece/Pieces/<id>/runtime/<commit>/piece-runtime.dylib`에, 검증된 소스는 같은 설치 폴더의 `source.tar`에 저장한다. 홈에서 피스를 열 때는 설치한 커밋의 실행 파일을 장착한다.
+모듈 저장소는 런타임 소스, Cargo 선언, 잠금 파일을 관리한다. 보드는 받거나 빌드한 실행 파일을 `~/Library/Application Support/peace piece/Pieces/<id>/runtime/<commit>/piece-runtime.dylib`에, 검증된 소스는 같은 설치 폴더의 `source.tar`에 저장한다. 홈에서 피스를 열 때는 설치한 커밋의 실행 파일을 장착한다.
 
 ```c
 #include <stdint.h>

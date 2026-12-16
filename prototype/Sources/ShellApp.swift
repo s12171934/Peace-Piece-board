@@ -187,7 +187,7 @@ private struct ShellView: View {
                                     HStack {
                                         VStack(alignment: .leading, spacing: 4) {
                                             Text(piece.revision.manifest.title).font(.headline)
-                                            Text("\(piece.revision.manifest.versionLabel) · \(piece.revision.branch) · \(piece.revision.commit.prefix(7))")
+                                            Text("\(piece.revision.manifest.versionLabel) · \(piece.revision.branch) · \(piece.revision.commit.prefix(7))\(piece.runtimeOrigin.map { $0 == .release ? " · 릴리스" : " · 소스 빌드" } ?? "")")
                                                 .font(.callout)
                                         }
                                         Spacer()
@@ -324,7 +324,7 @@ private struct PieceManagementActions: View {
         case .versionMissing:
             updateMessage("기본 브랜치에 버전이 지정되지 않았습니다.")
         case .sourceBuildMissing(let version):
-            updateMessage("새 버전 \(version) · 소스 빌드 선언이 필요합니다.")
+            updateMessage("새 버전 \(version) · 실행 파일 선언(runtimeRelease 또는 runtimeBuild)이 필요합니다.")
         case .available(let revision, let version):
             HStack {
                 Text("새 버전 \(version.description) · \(revision.branch)").font(.callout)

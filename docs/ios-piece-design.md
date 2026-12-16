@@ -1,6 +1,6 @@
 # peace piece 아이폰 보드와 피스 설계
 
-이 문서는 아이폰용 보드의 설계 초안이다. 현재 macOS 보드는 피스 저장소의 기본 브랜치를 검증하고 Cargo로 소스를 빌드한 뒤, 로컬 서명한 `.dylib`를 로드해 피스의 AppKit `NSView`를 장착한다. 아이폰용 앱과 아래의 iOS 피스 실행 방식은 구현 전이다. [현재 macOS 피스 계약](module-contract.md#피스-저장소-선언)
+이 문서는 아이폰용 보드의 설계 초안이다. 현재 macOS 보드는 피스 저장소의 기본 브랜치를 검증하고 모듈이 GitHub 릴리스로 배포한 `.dylib`를 받는다(없으면 Cargo로 소스를 빌드한다). 로컬 서명한 뒤 로드해 피스의 AppKit `NSView`를 장착한다. 아이폰용 앱과 아래의 iOS 피스 실행 방식은 구현 전이다. [현재 macOS 피스 계약](module-contract.md#피스-저장소-선언)
 
 ## 아이폰에서 사용할 수 있는 UI와 기능
 
@@ -22,7 +22,7 @@ iOS는 실행 코드에 Apple의 서명을 요구하며, 앱에 포함한 프레
 
 ## 피스 저장소 선언 초안
 
-기존 `piece.json`의 `id`, `title`, `version`, `presentation`을 두 플랫폼에서 공유할 수 있다. 아래 예시는 macOS 런타임이 있는 피스에 아이폰 웹 진입점을 추가하는 초안이다. `ios.web`은 새로 제안하는 필드이며 현재 macOS 설치기가 요구하는 `entryPoint`와 `runtimeBuild`는 기존 형식으로 작성했다.
+기존 `piece.json`의 `id`, `title`, `version`, `presentation`을 두 플랫폼에서 공유할 수 있다. 아래 예시는 macOS 런타임이 있는 피스에 아이폰 웹 진입점을 추가하는 초안이다. `ios.web`은 새로 제안하는 필드이며 현재 macOS 설치기가 요구하는 `entryPoint`와 실행 파일 선언(`runtimeRelease`·`runtimeBuild`)은 기존 형식으로 작성했다.
 
 ```json
 {

@@ -328,7 +328,7 @@ final class ShellStore: ObservableObject {
         do {
             let candidate = try await Task.detached(priority: .utility) { [installer] () -> PieceRevision? in
                 guard try installer.remoteHead(for: repository) != piece.revision.head else { return nil }
-                return try installer.verify(repository, requiresBuild: false)
+                return try installer.verify(repository, requiresRuntime: false)
             }.value
             guard let candidate else {
                 pieceUpdates[piece.id] = .current
@@ -341,7 +341,7 @@ final class ShellStore: ObservableObject {
             }
             if version <= piece.updateBaseline {
                 pieceUpdates[piece.id] = .noNewerVersion(version)
-            } else if candidate.manifest.runtimeBuild == nil {
+            } else if !candidate.manifest.declaresRuntime {
                 pieceUpdates[piece.id] = .sourceBuildMissing(version)
             } else {
                 pieceUpdates[piece.id] = .available(candidate, version)
