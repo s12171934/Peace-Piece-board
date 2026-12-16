@@ -208,6 +208,7 @@ final class ShellStore: ObservableObject {
         static let pieceSidebarVisibility = "shell.pieceSidebarVisibility"
         static let automaticPieceUpdates = "shell.automaticPieceUpdates"
         static let pieceEnabled = "shell.pieceEnabled"
+        static let sidebarCollapsed = "shell.sidebarCollapsed"
 
         static func palette(_ variant: PaletteVariant) -> String { "shell.palette.\(variant.rawValue)" }
     }
@@ -243,6 +244,10 @@ final class ShellStore: ObservableObject {
         didSet { defaults.set(themeMode.rawValue, forKey: Key.themeMode) }
     }
 
+    @Published var sidebarCollapsed: Bool {
+        didSet { defaults.set(sidebarCollapsed, forKey: Key.sidebarCollapsed) }
+    }
+
     init(defaults: UserDefaults = .standard, installer: PieceInstaller = PieceInstaller()) {
         self.defaults = defaults
         self.installer = installer
@@ -253,6 +258,7 @@ final class ShellStore: ObservableObject {
         pieceEnabled = defaults.dictionary(forKey: Key.pieceEnabled)?.compactMapValues { $0 as? Bool } ?? [:]
         automaticPieceUpdates = defaults.bool(forKey: Key.automaticPieceUpdates)
         themeMode = defaults.string(forKey: Key.themeMode).flatMap(ThemeMode.init(rawValue:)) ?? .system
+        sidebarCollapsed = defaults.bool(forKey: Key.sidebarCollapsed)
         let savedRepositories = defaults.stringArray(forKey: Key.pieceRepositories) ?? []
         var seenRepositories = Set<URL>()
         registeredPieces = savedRepositories.compactMap(RegisteredPiece.init(repositoryAddress:))

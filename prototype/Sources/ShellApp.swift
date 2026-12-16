@@ -25,10 +25,17 @@ struct ShellApp: App {
         }
         .defaultSize(width: 960, height: 680)
         .windowResizability(.contentMinSize)
+        .windowToolbarStyle(.unified)
         .commands {
             CommandGroup(replacing: .appSettings) {
                 Button("설정…") { store.page = .settings }
                     .keyboardShortcut(",")
+            }
+            CommandGroup(before: .sidebar) {
+                Button(store.sidebarCollapsed ? "사이드바 펼치기" : "사이드바 접기") {
+                    withAnimation(.easeInOut(duration: 0.2)) { store.sidebarCollapsed.toggle() }
+                }
+                .keyboardShortcut("s", modifiers: [.control, .command])
             }
         }
     }
@@ -135,6 +142,19 @@ private struct ShellView: View {
                 board(colors, variant: variant)
             }
         }
+        .toolbar {
+            ToolbarItem(placement: .navigation) {
+                Button {
+                    withAnimation(.easeInOut(duration: 0.2)) { store.sidebarCollapsed.toggle() }
+                } label: {
+                    Image(systemName: "sidebar.left")
+                }
+                .help(store.sidebarCollapsed ? "사이드바 펼치기 (⌃⌘S)" : "사이드바 접기 (⌃⌘S)")
+                .accessibilityLabel(store.sidebarCollapsed ? "사이드바 펼치기" : "사이드바 접기")
+            }
+        }
+        .toolbarBackground(colors.panel.fill, for: .windowToolbar)
+        .toolbarBackground(.visible, for: .windowToolbar)
         .onDisappear(perform: closePiece)
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in closePiece() }
         .onChange(of: store.page) { _, _ in closePiece() }
@@ -205,6 +225,7 @@ private struct ShellView: View {
 
     private func sidebar(_ colors: ShellColors) -> some View {
         let visiblePieces = store.installedPieces.filter { store.isEnabled($0) && store.showsInSidebar($0) }
+        let collapsed = store.sidebarCollapsed
         return ScrollView {
             VStack(alignment: .leading, spacing: 5) {
                 ForEach(store.menuOrder) { page in
@@ -224,10 +245,10 @@ private struct ShellView: View {
                     }
                 }
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 22)
+            .padding(.horizontal, collapsed ? 8 : 12)
+            .padding(.vertical, 14)
         }
-        .frame(width: 196)
+        .frame(width: collapsed ? 56 : 196)
         .background(colors.panel.fill)
         .overlay(alignment: .trailing) { colors.panel.ink.opacity(0.1).frame(width: 1) }
     }
@@ -236,17 +257,21 @@ private struct ShellView: View {
         Button(action: action) {
             HStack(spacing: 10) {
                 Image(systemName: icon).frame(width: 20).accessibilityHidden(true)
-                Text(title).lineLimit(1)
+                if !store.sidebarCollapsed {
+                    Text(title).lineLimit(1)
+                }
             }
             .font(.system(size: 14, weight: selected ? .semibold : .regular))
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, 12)
+            .frame(maxWidth: .infinity, alignment: store.sidebarCollapsed ? .center : .leading)
+            .padding(.horizontal, store.sidebarCollapsed ? 0 : 12)
             .frame(height: 37)
             .foregroundStyle(selected ? colors.accent.ink : colors.panel.ink)
             .background(selected ? colors.accent.fill : .clear, in: RoundedRectangle(cornerRadius: 9))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .help(store.sidebarCollapsed ? title : "")
+        .accessibilityLabel(title)
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
