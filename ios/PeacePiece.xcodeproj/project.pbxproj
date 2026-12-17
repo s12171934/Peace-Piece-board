@@ -4,6 +4,12 @@
 	classes = {};
 	objectVersion = 56;
 	objects = {
+		310000000000000000000027 /* Info.plist */ = {
+			isa = PBXFileReference;
+			lastKnownFileType = text.plist.xml;
+			path = Info.plist;
+			sourceTree = "<group>";
+		};
 		310000000000000000000023 /* PeacePieceCore */ = {
 			isa = XCLocalSwiftPackageReference;
 			relativePath = ../shared;
@@ -110,6 +116,7 @@
 				31000000000000000000001F /* PieceSettingsView.swift */,
 				310000000000000000000004 /* Assets.xcassets */,
 				310000000000000000000012 /* App.xcconfig */,
+				310000000000000000000027 /* Info.plist */,
 				310000000000000000000013 /* WebPieceLibrary.swift */,
 				310000000000000000000014 /* WebPieceScreen.swift */,
 				310000000000000000000007 /* Products */,
