@@ -1,6 +1,14 @@
 # peace piece 아이폰 보드와 피스 설계
 
-이 문서는 아이폰용 보드의 설계 초안이다. 현재 macOS 보드는 피스 저장소의 기본 브랜치를 검증하고 모듈이 GitHub 릴리스로 배포한 `.dylib`를 받는다(없으면 Cargo로 소스를 빌드한다). 로컬 서명한 뒤 로드해 피스의 AppKit `NSView`를 장착한다. 아이폰용 앱과 아래의 iOS 피스 실행 방식은 구현 전이다. [현재 macOS 피스 계약](module-contract.md#피스-저장소-선언)
+아이폰 프로토타입은 [`ios/PeacePiece.xcodeproj`](../ios/PeacePiece.xcodeproj)에서 빌드한다. **둘러보기**에서 GitHub 주소를 등록하고 **검증 → 설치**를 진행한 뒤 **홈**에서 **켜기 → 열기**를 누른다. 보드는 기본 브랜치의 한 커밋으로 `piece.json`과 `web/`을 고정하고, 받은 파일을 Git 트리의 해시와 비교해 설치한다. 저장소 등록과 설치 상태는 앱을 다시 열어도 유지된다. [GitHub Git 트리 API](https://docs.github.com/en/rest/git/trees)
+
+비공개 저장소는 GitHub에서 해당 저장소의 **Contents: Read-only** 권한을 가진 fine-grained 토큰을 만든다. 보드 **둘러보기 → 등록한 피스 → ⋯ → 저장소 접근**에서 토큰을 저장한 뒤 검증과 설치를 진행한다. 보드는 토큰을 저장소별로 기기 키체인에 보관하고 해당 저장소의 GitHub REST API 요청에 사용한다. 웹 화면에서 읽을 수 있는 설정에는 토큰이 포함되지 않는다. [GitHub 접근 토큰](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens) · [GitHub Git blobs API](https://docs.github.com/en/rest/git/blobs)
+
+macOS 보드는 저장소가 GitHub 릴리스로 배포한 `.dylib`를 우선 사용하고, 소스 빌드가 선언된 저장소는 Cargo로 빌드할 수도 있다. 로컬 서명 뒤 피스의 AppKit `NSView`를 장착한다. [현재 macOS 피스 계약](module-contract.md#피스-저장소-선언)
+
+## Mac과 iPhone의 공용 코드
+
+[`PeacePieceCore`](../shared/Package.swift)는 피스 선언, 버전 비교, 설정 기본값 처리, GitHub 저장소 식별과 키체인 접근을 공유한다. 각 앱은 공통 설정 모델의 값을 기존 저장 방식에 연결한다. Mac은 네이티브 실행 파일과 설정 파일을 사용하고, iPhone은 검증한 웹 파일과 앱에 저장한 설정을 사용한다. Mac과 iPhone의 피스 설정 화면은 각 플랫폼에서 독립적으로 열 수 있다. [Xcode의 로컬 Swift Package](https://developer.apple.com/documentation/xcode/organizing-your-code-with-local-packages)
 
 ## 아이폰에서 사용할 수 있는 UI와 기능
 
@@ -11,6 +19,23 @@
 | 보드가 그리는 공용 UI | 피스 이름, 아이콘, 표시 여부, 스위치 설정 선언을 읽어 보드가 SwiftUI로 목록과 설정을 그린다. 웹 피스도 이 화면을 사용한다. | 등록·설치 정보와 사용자 설정을 바탕으로 갱신한다. |
 
 iOS는 실행 코드에 Apple의 서명을 요구하며, 앱에 포함한 프레임워크의 코드 서명을 검증한다. macOS용 `aarch64-apple-darwin` 빌드와 AppKit 화면을 아이폰에서 그대로 사용할 수 없다. Rust의 플랫폼 독립 로직은 필요하면 iOS용으로 빌드해 네이티브 피스에 링크하고, 화면 어댑터는 SwiftUI나 UIKit으로 작성한다. [iOS 앱 코드 서명](https://support.apple.com/guide/security/app-code-signing-process-sec7c917bf14/web) · [SwiftUI와 UIKit 통합](https://developer.apple.com/documentation/swiftui/uikit-integration)
+
+### 네이티브 모듈을 추가하는 경로
+
+| 경로 | Peace Piece에 적용하는 방식 |
+| --- | --- |
+| Swift Package 소스 | 모듈 저장소가 공용 피스 선언과 SwiftUI 화면 생성 진입점을 제공한다. 보드 빌드가 의존성 버전을 고정하고 앱에 링크한다. 기기에서는 포함된 모듈을 보드의 설치 목록에 추가하고 켜거나 끌 수 있다. 모듈 코드 배포는 보드 앱 업데이트로 이뤄진다. [Xcode의 Swift Package 의존성](https://developer.apple.com/documentation/xcode/adding-package-dependencies-to-your-app/) |
+| XCFramework | Rust 등으로 작성한 공용 코어를 iOS 기기용·시뮬레이터용 라이브러리로 빌드하고 XCFramework를 Swift Package의 바이너리 타깃으로 연결한다. SwiftUI 어댑터는 보드 앱의 서명 빌드에 포함한다. [바이너리 Swift Package 배포](https://developer.apple.com/documentation/xcode/distributing-binary-frameworks-as-swift-packages) |
+| ExtensionFoundation과 ExtensionKit | iOS 26 이상에서 보드가 앱 번들에 포함된 확장을 별도 프로세스로 실행하고, ExtensionKit에 그 UI를 맡길 수 있다. iOS 27.3 SDK에서 `.application` 범위는 컴파일을 통과했고, 별도 앱의 확장까지 허용하는 `.none` 범위는 iOS에서 사용 불가로 선언돼 있다. iPhone에서 이 방식으로 추가할 모듈은 보드 앱에 포함해 배포한다. [확장 지점 선언](https://developer.apple.com/documentation/extensionfoundation/adding-support-for-app-extensions-to-your-app) · [확장 지점 범위](https://developer.apple.com/documentation/extensionfoundation/appextensionpoint/scope) |
+| 설치 후 내려받는 선언 | 보드에 포함된 화면과 액션의 구성값을 JSON 같은 데이터로 받을 수 있다. 새 네이티브 코드가 필요한 피스는 앱 빌드에 연결한다. App Store 배포에서는 앱의 기능을 추가하거나 변경하는 실행 코드 다운로드에 2.5.2와 해당 예외 조항이 적용된다. [App Store 심사 지침](https://developer.apple.com/app-store/review/guidelines/#software-requirements) |
+
+HTML Viewer를 네이티브로 옮길 때는 Rust 댓글 모델과 저장 로직을 iOS 대상으로 재빌드하고, 문서 선택과 미리보기는 UIKit·WebKit 어댑터에 연결할 수 있다. Swift Package 진입점을 하나의 피스에 먼저 연결하면 보드가 화면 생성, 설치 상태, 업데이트를 다루는 계약을 검증할 수 있다.
+
+### 피스 설정 화면
+
+- 보드는 설치된 피스에 공통으로 켜기, 빠른 열기 노출, 설치 정보를 표시한다. 피스 목록과 열린 피스의 도구 막대에서 같은 설정 화면을 연다. 보드에 포함한 Swift Package도 같은 설정 탐색과 설치 정보 표현을 사용할 수 있다. [SwiftUI Form](https://developer.apple.com/documentation/swiftui/form)
+- 웹 피스는 `ios.web.settings`에 `key`, `title`, `defaultValue`와 선택적 `detail`을 가진 스위치를 선언한다. 보드는 적용된 불리언 값을 첫 화면이 로드되기 전에 `window.pieceSettings`에 전달하고, 값을 바꾸면 `piece-settings-change` 이벤트를 보낸다. 피스는 현재 화면의 동작을 갱신한다. `ios.web.version`을 선언하면 iPhone에서 이 버전으로 업데이트를 비교하며, 생략한 경우 공통 `version`을 사용한다. [WebKit 사용자 스크립트](https://developer.apple.com/documentation/webkit/wkuserscript)
+- 확장 모듈을 지원할 때 OS 차원의 승인은 ExtensionKit의 시스템 UI에 연결한다. 보드의 피스 설정에서는 승인 상태를 보여주고, 승인된 모듈이 전달한 앱 내 옵션을 표시한다. 긴 작업 흐름이나 복잡한 입력은 해당 피스 화면 내부에서 관리한다. [시스템 확장 승인 화면](https://developer.apple.com/documentation/extensionkit/displaying-the-app-extensions-available-to-your-app) · [Apple 설정 디자인 지침](https://developer.apple.com/design/human-interface-guidelines/settings)
 
 ## 보드와 피스의 책임
 
@@ -70,6 +95,25 @@ iOS는 실행 코드에 Apple의 서명을 요구하며, 앱에 포함한 프레
 | 네이티브 피스에서 카메라 같은 기능 사용 | 앱에 포함된 피스가 iOS의 공개 API를 사용한다. 앱에 해당 사용 목적을 선언하고, 필요한 경우 시스템 권한을 사용자에게 요청한다. |
 
 `WKWebView`는 JavaScript 메시지를 앱 코드로 전달할 수 있다. App Store 지침 4.7.2는 사전 허가 없이 외부 피스에 네이티브 API 또는 기술을 노출하는 것을 제한한다. JSON으로 명령을 선언하거나 피스와 보드 사이에 메시지 통로를 사용해도, 외부 피스가 그 통로로 iOS 기능을 호출한다면 같은 기준을 검토해야 한다. [WebKit 메시지 인터페이스](https://developer.apple.com/documentation/webkit/wkscriptmessagehandler) · [App Store 심사 지침 4.7.2–4.7.3](https://developer.apple.com/app-store/review/guidelines/#4.7.2) · [카메라 및 마이크 권한](https://developer.apple.com/documentation/avfoundation/requesting-authorization-to-capture-and-save-media)
+
+### 웹 피스의 원격 출처 선언 (`ios.web.network`)
+
+웹 피스는 기본으로 설치 폴더의 로컬 리소스만 읽는다. 보드는 모든 웹 피스에 `^https?://`, `^wss?://` 요청을 막는 콘텐츠 규칙을 붙인다. 피스가 원격 서버에 접속해야 하면 `piece.json`의 `ios.web.network`에 출처를 문자열 배열로 선언한다.
+
+```json
+"ios": { "web": { "entryPoint": "web/index.html", "network": ["https://*.ts.net"] } }
+```
+
+- 항목은 `https://<호스트>` 또는 `https://*.<도메인>`만 받는다. 와일드카드는 한 단계 이상의 하위 도메인과 일치하고 도메인 자체와는 일치하지 않는다. 출처는 모든 포트에서 허용한다. 항목에 포트를 적어도 받아들이지만 그 포트로 제한하지 않는다. `http`, `ws`, `wss`, 경로, 쿼리를 포함하거나 형식이 틀린 항목은 무시한다.
+- 보드는 기존 차단 규칙 두 개 뒤에 선언한 출처마다 `ignore-previous-rules` 규칙을 추가한다. 규칙 목록 식별자는 `peace-piece-web-<피스 id>-<규칙 해시>`이므로 한 피스의 예외가 다른 피스에 적용되지 않는다. 선언이 없는 피스는 기존 식별자 `peace-piece-local-resources`로 모든 원격 요청을 막는다.
+- 본문 탐색 정책은 바뀌지 않는다. 선언한 출처에도 `fetch`, 미디어 등 하위 리소스 요청만 허용하고 페이지 이동은 계속 `web` 폴더 안의 `file://`로 제한한다.
+- 웹 피스는 `file://`에서 열리므로 요청의 `Origin`이 `null`이다. 원격 서버는 CORS 응답(`Access-Control-Allow-Origin: *`)을 보내야 한다.
+
+### 웹 피스의 미디어 재생
+
+- 웹 피스의 `WKWebView`는 `allowsInlineMediaPlayback`과 `allowsPictureInPictureMediaPlayback`을 켠다. `<video playsinline>`은 전체 화면으로 전환하지 않고 페이지 안에서 재생한다.
+- 웹 피스 화면을 열면 `AVAudioSession` 범주를 `.playback`(`moviePlayback` 모드)으로 설정한다. 이 설정으로 무음 스위치가 켜져 있어도 소리가 난다. 앱의 `UIBackgroundModes`에 `audio`를 선언했으므로 PiP 재생은 앱을 벗어난 뒤에도 계속된다.
+- 자동 재생 조건(`mediaTypesRequiringUserActionForPlayback`)은 WebKit 기본값을 그대로 쓴다.
 
 ## App Store 배포와 심사
 
