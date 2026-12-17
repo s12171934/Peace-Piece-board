@@ -93,6 +93,23 @@ void peace_piece_runtime_update_theme(uint64_t session, const char *json);
 
 테마에는 `appearance`(`light`·`dark`), `background`(바탕), `secondary`(보조), `accent`(강조)가 들어간다. 색상값은 `#RRGGBB` 형식이다.
 
+#### 백그라운드 실행
+
+`piece.json`의 최상위에 `"runtimeBackground": true`를 선언하려면 기존 런타임 함수에 다음 두 함수를 추가한다. 인터페이스 버전은 `1`이다.
+
+```c
+uint64_t peace_piece_runtime_background_start(const char *data_directory);
+void peace_piece_runtime_background_stop(uint64_t session);
+// Optional UI entry point for boards that run the background service.
+uint64_t peace_piece_runtime_client_start(const char *data_directory);
+```
+
+피스를 켜면 보드가 현재 macOS 사용자 세션에 launchd 서비스를 등록한다. 해당 서비스는 앱 번들 밖의 실행 도구에서 설치된 피스의 dylib를 열고 메인 스레드에서 `background_start`를 호출한다. 경로는 UI 세션과 같은 데이터 폴더이며 호출 중에만 빌린다. 시작에 실패하면 `0`을 반환한다. 성공 후에도 실행 도구의 메인 런 루프가 계속 돈다. 보드의 종료·재실행·앱 번들 교체 중에는 기존 서비스가 계속 실행된다. [Apple launchd 가이드](https://developer.apple.com/library/archive/documentation/MacOSX/Conceptual/BPSystemStartup/Chapters/CreatingLaunchdJobs.html)
+
+피스는 진행 중인 백그라운드 작업과 실행 상태를 서비스에서 관리하고, 보드가 다시 열릴 때 UI 세션이 로컬 통신을 통해 기존 작업에 연결되도록 구현한다. `client_start`를 제공하면 백그라운드 실행을 지원하는 보드는 이 함수로 UI 세션을 시작한다. 이전 보드는 기존 `start`를 호출한다. 두 진입점은 같은 `view`, `settings_view`, `stop` 인터페이스를 사용한다.
+
+화면의 `stop`은 화면 세션을 정리한다. **끄기**, **설치 해제**, macOS 로그아웃은 서비스를 종료하며, 실행 도구는 SIGTERM을 받으면 메인 스레드에서 `background_stop`을 호출한다. 보드를 다시 열면 켜져 있는 피스의 서비스를 등록하고, 이미 등록된 서비스는 계속 사용한다. 피스 자체의 업데이트는 서비스가 꺼져 있을 때 적용한다.
+
 #### 표면 크기
 
 피스 표면의 최소 크기는 별도 선언 없이 `view`가 반환한 뷰의 오토레이아웃 제약으로 정한다. 보드는 뷰를 감싸는 컨테이너에 네 변을 맞춰 붙이므로 `translatesAutoresizingMaskIntoConstraints`를 `false`로 바꾼다. 장착할 때와 레이아웃 때마다 `fittingSize`를 재서 표면의 최소 크기로 삼는다. 보드는 이 값에 사이드바(펼침 196pt, 접힘 56pt)와 피스 머리글을 더해 창의 최소 크기로 쓴다. 창이 더 작으면 피스를 열 때 창을 키우고, 그보다 작게 줄이지 못하게 한다. 피스를 닫으면 보드 자체 최소 크기(780×540)로 돌아간다.

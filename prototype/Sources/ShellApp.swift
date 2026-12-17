@@ -163,9 +163,15 @@ private struct ShellView: View {
                             Button("피스 설정", systemImage: "gearshape") { settingsPiece = piece }
                                 .labelStyle(.iconOnly)
                             Button("끄기") {
-                                store.setEnabled(false, for: piece)
-                                closePiece()
+                                Task {
+                                    if await store.setEnabled(false, for: piece) {
+                                        if activeRuntime?.pieceID == piece.id { closePiece() }
+                                    } else {
+                                        runtimeError = store.backgroundErrors[piece.id]
+                                    }
+                                }
                             }
+                            .disabled(store.isChangingInstallation(piece))
                         }
                         Button("닫기", action: closePiece)
                     }
@@ -204,7 +210,7 @@ private struct ShellView: View {
             }
             .environmentObject(store)
         }
-        .alert("피스를 열 수 없습니다", isPresented: Binding(
+        .alert("피스 오류", isPresented: Binding(
             get: { runtimeError != nil }, set: { if !$0 { runtimeError = nil } }
         )) {
             Button("확인", role: .cancel) {}
@@ -238,7 +244,7 @@ private struct ShellView: View {
                                         Spacer()
                                         Button("피스 설정", systemImage: "gearshape") { settingsPiece = piece }
                                         Button("열기") { openPiece(piece) }
-                                            .disabled(!store.isEnabled(piece) || store.pieceUpdates[piece.id]?.changesInstallation == true)
+                                            .disabled(!store.isEnabled(piece) || store.isChangingInstallation(piece))
                                             .accessibilityLabel("\(piece.revision.manifest.title) 열기")
                                     }
                                     PieceManagementActions(piece: piece)
@@ -288,7 +294,7 @@ private struct ShellView: View {
                         sidebarButton(piece.revision.manifest.title, icon: icon, selected: activeRuntime?.pieceID == piece.id, colors: colors) {
                             openPiece(piece)
                         }
-                .disabled(store.pieceUpdates[piece.id]?.changesInstallation == true)
+                        .disabled(store.isChangingInstallation(piece))
                     }
                 }
             }
@@ -352,8 +358,9 @@ private struct ShellView: View {
     }
 
     private func loadRuntime(_ piece: InstalledPiece) throws -> PieceRuntime {
-        guard store.pieceUpdates[piece.id]?.changesInstallation != true else { throw PieceRuntimeError.installationInProgress }
+        guard !store.isChangingInstallation(piece) else { throw PieceRuntimeError.installationInProgress }
         guard let location = store.runtimeLocation(for: piece) else { throw PieceRuntimeError.missingLibrary }
+        if store.isEnabled(piece) { try store.ensureBackgroundService(for: piece) }
         return try PieceRuntime(piece: piece, libraryURL: location.library, dataDirectory: location.data)
     }
 
@@ -387,11 +394,14 @@ private struct PieceManagementActions: View {
         let enabled = store.isEnabled(piece)
         HStack {
             Text(enabled ? "켜짐" : "꺼짐").font(.callout)
-            Button(enabled ? "끄기" : "켜기") { store.setEnabled(!enabled, for: piece) }
-                .disabled(status?.changesInstallation == true)
+            Button(enabled ? "끄기" : "켜기") { Task { await store.setEnabled(!enabled, for: piece) } }
+                .disabled(store.isChangingInstallation(piece))
             Spacer()
             Button("설치 해제", role: .destructive) { Task { await store.uninstallPiece(piece) } }
-                .disabled(status?.isBusy == true)
+                .disabled(status?.isBusy == true || store.isChangingInstallation(piece))
+        }
+        if let error = store.backgroundErrors[piece.id] {
+            Text(error).font(.callout).foregroundStyle(.secondary)
         }
 
         switch status {
@@ -409,7 +419,11 @@ private struct PieceManagementActions: View {
             HStack {
                 Text("새 버전 \(version.description) · \(revision.branch)").font(.callout)
                 Button("업데이트") { Task { await store.updatePiece(piece) } }.buttonStyle(.borderedProminent)
+                    .disabled(store.hasEnabledBackgroundService(piece) || store.isChangingInstallation(piece))
                 checkButton
+            }
+            if store.hasEnabledBackgroundService(piece) {
+                Text("피스를 끄면 백그라운드 작업이 종료되고 업데이트할 수 있습니다.").font(.callout)
             }
         case .updating:
             ProgressView("새 버전 검증 및 빌드 중").controlSize(.small)
@@ -486,14 +500,18 @@ private struct PieceSettingsDetail: View {
                         Toggle("피스 켜기", isOn: Binding(
                             get: { store.isEnabled(piece) },
                             set: { enabled in
-                                store.setEnabled(enabled, for: piece)
-                                if !enabled {
-                                    moduleSettings = nil
-                                    onDisable()
+                                Task {
+                                    if await store.setEnabled(enabled, for: piece), !enabled {
+                                        moduleSettings = nil
+                                        onDisable()
+                                    }
                                 }
                             }
                         ))
-                        .disabled(store.pieceUpdates[piece.id]?.changesInstallation == true)
+                        .disabled(store.isChangingInstallation(piece))
+                        if let error = store.backgroundErrors[piece.id] {
+                            Text(error).foregroundStyle(.secondary)
+                        }
                         if presentation.sidebar != nil {
                             Toggle("사이드바에 표시", isOn: Binding(
                                 get: { store.showsInSidebar(piece) },
@@ -508,7 +526,7 @@ private struct PieceSettingsDetail: View {
                                     .fixedSize(horizontal: false, vertical: true)
                             } else {
                                 Button("모듈 설정 열기") { save { moduleSettings = try openModuleSettings(piece) } }
-                                    .disabled(store.pieceUpdates[piece.id]?.changesInstallation == true)
+                                    .disabled(store.isChangingInstallation(piece))
                             }
                         }
                     }

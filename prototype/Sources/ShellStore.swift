@@ -218,6 +218,7 @@ final class ShellStore: ObservableObject {
 
     private let defaults: UserDefaults
     private let installer: PieceInstaller
+    private let backgroundServices: PieceBackgroundServices
     @Published private(set) var menuOrder: [ShellPage] {
         didSet { defaults.set(menuOrder.map(\.rawValue), forKey: Key.menuOrder) }
     }
@@ -227,6 +228,8 @@ final class ShellStore: ObservableObject {
     @Published private(set) var installedPieces: [InstalledPiece]
     @Published private(set) var pieceStatuses: [URL: PieceInstallStatus] = [:]
     @Published private(set) var pieceUpdates: [String: PieceUpdateStatus] = [:]
+    @Published private(set) var backgroundErrors: [String: String] = [:]
+    @Published private var changingBackgroundServices: Set<String> = []
     @Published private var pieceConfigurations: [String: PieceConfiguration]
     @Published private var sidebarVisibility: [String: Bool] {
         didSet { defaults.set(sidebarVisibility, forKey: Key.pieceSidebarVisibility) }
@@ -254,6 +257,9 @@ final class ShellStore: ObservableObject {
     init(defaults: UserDefaults = .standard, installer: PieceInstaller = PieceInstaller()) {
         self.defaults = defaults
         self.installer = installer
+        backgroundServices = PieceBackgroundServices(
+            directory: installer.directory.deletingLastPathComponent().appending(path: "Background", directoryHint: .isDirectory)
+        )
         let pieces = installer.installedPieces()
         installedPieces = pieces
         pieceConfigurations = Dictionary(uniqueKeysWithValues: pieces.map { ($0.id, installer.configuration(for: $0)) })
@@ -281,6 +287,10 @@ final class ShellStore: ObservableObject {
             palettes[variant] = ThemePalette(variant: variant, overrides: saved.compactMapValues { $0 as? String })
         }
         self.palettes = palettes
+
+        for piece in pieces where isEnabled(piece) {
+            try? ensureBackgroundService(for: piece)
+        }
     }
 
     func registerPiece(repositoryAddress: String, token: String = "") throws {
@@ -361,7 +371,8 @@ final class ShellStore: ObservableObject {
     }
 
     func updatePiece(_ piece: InstalledPiece) async {
-        guard installedPieces.contains(piece), activePieceID != piece.id,
+        guard installedPieces.contains(piece), activePieceID != piece.id, !hasEnabledBackgroundService(piece),
+              !isChangingInstallation(piece),
               case let .available(revision, _)? = pieceUpdates[piece.id], let repository = repository(for: piece) else { return }
         pieceUpdates[piece.id] = .updating
         do {
@@ -371,6 +382,7 @@ final class ShellStore: ObservableObject {
             if let index = installedPieces.firstIndex(of: piece) {
                 pieceConfigurations[piece.id] = installer.configuration(for: replacement)
                 installedPieces[index] = replacement
+                if isEnabled(replacement) { try? ensureBackgroundService(for: replacement) }
             }
             pieceUpdates[piece.id] = .current
         } catch {
@@ -396,16 +408,21 @@ final class ShellStore: ObservableObject {
     }
 
     func uninstallPiece(_ piece: InstalledPiece) async {
-        guard installedPieces.contains(piece), activePieceID != piece.id, pieceUpdates[piece.id]?.isBusy != true else { return }
+        guard installedPieces.contains(piece), activePieceID != piece.id, pieceUpdates[piece.id]?.isBusy != true,
+              !isChangingInstallation(piece) else { return }
         pieceUpdates[piece.id] = .removing
         do {
+            if piece.revision.manifest.runtimeBackground == true { try await backgroundServices.stop(piece.id) }
             try await Task.detached(priority: .userInitiated) { [installer] in
                 try installer.uninstall(piece)
             }.value
+            if piece.revision.manifest.runtimeBackground == true { backgroundServices.discardFiles(for: piece.id) }
             installedPieces.removeAll { $0.id == piece.id }
             pieceConfigurations[piece.id] = nil
+            backgroundErrors[piece.id] = nil
             pieceUpdates[piece.id] = nil
         } catch {
+            if isEnabled(piece) { try? ensureBackgroundService(for: piece) }
             pieceUpdates[piece.id] = .failed(error.localizedDescription)
         }
     }
@@ -433,9 +450,13 @@ final class ShellStore: ObservableObject {
     func setActivePiece(_ id: String?) {
         let previous = activePieceID
         activePieceID = id
-        guard automaticPieceUpdates, let previous, previous != id,
-              let piece = installedPieces.first(where: { $0.id == previous }),
-              case .available? = pieceUpdates[previous] else { return }
+        if let previous, previous != id { applyDeferredPieceUpdate(previous) }
+    }
+
+    private func applyDeferredPieceUpdate(_ id: String) {
+        guard automaticPieceUpdates, id != activePieceID,
+              let piece = installedPieces.first(where: { $0.id == id }), !hasEnabledBackgroundService(piece),
+              case .available? = pieceUpdates[id] else { return }
         Task { [weak self] in
             guard let self, self.automaticPieceUpdates else { return }
             await self.updatePiece(piece)
@@ -446,9 +467,47 @@ final class ShellStore: ObservableObject {
         pieceEnabled[piece.id] ?? true
     }
 
-    func setEnabled(_ enabled: Bool, for piece: InstalledPiece) {
-        guard installedPieces.contains(piece), pieceUpdates[piece.id]?.changesInstallation != true else { return }
+    @discardableResult
+    func setEnabled(_ enabled: Bool, for piece: InstalledPiece) async -> Bool {
+        guard installedPieces.contains(piece), !isChangingInstallation(piece) else { return false }
+        do {
+            if piece.revision.manifest.runtimeBackground == true {
+                changingBackgroundServices.insert(piece.id)
+                defer { changingBackgroundServices.remove(piece.id) }
+                if enabled {
+                    try ensureBackgroundService(for: piece)
+                } else {
+                    try await backgroundServices.stop(piece.id)
+                    backgroundErrors[piece.id] = nil
+                }
+            }
+        } catch {
+            backgroundErrors[piece.id] = error.localizedDescription
+            return false
+        }
         pieceEnabled[piece.id] = enabled
+        if !enabled { applyDeferredPieceUpdate(piece.id) }
+        return true
+    }
+
+    func isChangingInstallation(_ piece: InstalledPiece) -> Bool {
+        pieceUpdates[piece.id]?.changesInstallation == true || changingBackgroundServices.contains(piece.id)
+    }
+
+    func hasEnabledBackgroundService(_ piece: InstalledPiece) -> Bool {
+        piece.revision.manifest.runtimeBackground == true && isEnabled(piece)
+    }
+
+    func ensureBackgroundService(for piece: InstalledPiece) throws {
+        guard piece.revision.manifest.runtimeBackground == true else { return }
+        do {
+            guard let location = installer.runtimeLocation(for: piece) else { throw PieceRuntimeError.missingLibrary }
+            try backgroundServices.start(piece.id, library: location.library, data: location.data)
+            if backgroundErrors[piece.id] != nil { backgroundErrors[piece.id] = nil }
+        } catch {
+            backgroundErrors[piece.id] = error.localizedDescription
+            throw error
+        }
     }
 
     func isEnabled(_ id: String) -> Bool {
