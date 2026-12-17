@@ -3,6 +3,7 @@ import CryptoKit
 import Darwin
 import Foundation
 import PeacePieceCore
+import Security
 
 struct ShellRelease: Sendable {
     static let assetName = "peace-piece-macos-arm64.zip"
@@ -218,8 +219,31 @@ struct ShellUpdatePackage: Sendable {
         let architecture = try Self.run("/usr/bin/lipo", ["-archs", executable.path], failure: .invalidBundle)
         guard architecture.split(whereSeparator: \.isWhitespace).contains("arm64") else { throw ShellUpdateError.invalidBundle }
         _ = try Self.run("/usr/bin/codesign", [
-            "--verify", "--strict", "--deep", "-R=identifier \"\(Self.identifier)\"", bundle.path
+            "--verify", "--strict", "--deep", "-R=\(Self.updateRequirement)", bundle.path
         ], failure: .invalidBundle)
+    }
+
+    /// A board signed with a Developer ID only accepts updates signed by the same team, so a
+    /// bundle that merely reuses the identifier cannot replace it. An ad hoc build keeps the
+    /// identifier check, which lets it move to the first Developer ID release.
+    static let updateRequirement: String = {
+        let identity = "identifier \"\(identifier)\""
+        guard let team = runningTeamIdentifier() else { return identity }
+        return identity + " and anchor apple generic and certificate leaf[subject.OU] = \"\(team)\""
+    }()
+
+    private static func runningTeamIdentifier() -> String? {
+        var code: SecCode?
+        var staticCode: SecStaticCode?
+        var information: CFDictionary?
+        guard SecCodeCopySelf([], &code) == errSecSuccess, let code,
+              SecCodeCopyStaticCode(code, [], &staticCode) == errSecSuccess, let staticCode,
+              SecCodeCopySigningInformation(staticCode, SecCSFlags(rawValue: kSecCSSigningInformation), &information)
+                == errSecSuccess,
+              let team = (information as? [String: Any])?[kSecCodeInfoTeamIdentifier as String] as? String,
+              team.range(of: #"\A[A-Z0-9]{10}\z"#, options: .regularExpression) != nil
+        else { return nil }
+        return team
     }
 
     private static func metadata(at bundle: URL) throws -> PieceVersion {

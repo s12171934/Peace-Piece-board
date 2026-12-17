@@ -19,7 +19,37 @@ jobs:
           [[ "$version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
           [[ "$GITHUB_REF_NAME" == "v$version" ]]
 
-      - name: Build board DMG and update ZIP
+      - name: Import Developer ID certificate and notary key
+        env:
+          DEVELOPER_ID_P12: ${{ secrets.MACOS_DEVELOPER_ID_P12 }}
+          DEVELOPER_ID_P12_PASSWORD: ${{ secrets.MACOS_DEVELOPER_ID_P12_PASSWORD }}
+          NOTARY_API_KEY: ${{ secrets.MACOS_NOTARY_API_KEY }}
+        run: |
+          for name in DEVELOPER_ID_P12 DEVELOPER_ID_P12_PASSWORD NOTARY_API_KEY; do
+            [[ -n "${!name}" ]] || { echo "::error::Missing release signing secret for $name"; exit 1; }
+          done
+          keychain="$RUNNER_TEMP/release.keychain-db"
+          keychain_password=$(openssl rand -hex 24)
+          security create-keychain -p "$keychain_password" "$keychain"
+          security set-keychain-settings -lut 3600 "$keychain"
+          security unlock-keychain -p "$keychain_password" "$keychain"
+          printf '%s' "$DEVELOPER_ID_P12" | base64 --decode > "$RUNNER_TEMP/developer-id.p12"
+          security import "$RUNNER_TEMP/developer-id.p12" -k "$keychain" -P "$DEVELOPER_ID_P12_PASSWORD" \
+            -T /usr/bin/codesign
+          rm "$RUNNER_TEMP/developer-id.p12"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$keychain_password" "$keychain" >/dev/null
+          security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
+          identity=$(security find-identity -v -p codesigning "$keychain" |
+            awk '/"Developer ID Application: /{print $2; exit}')
+          [[ -n "$identity" ]] || { echo "::error::No Developer ID Application identity in the certificate"; exit 1; }
+          printf '%s' "$NOTARY_API_KEY" > "$RUNNER_TEMP/notary.p8"
+          echo "PIECE_SIGN_IDENTITY=$identity" >> "$GITHUB_ENV"
+          echo "PIECE_NOTARY_KEY=$RUNNER_TEMP/notary.p8" >> "$GITHUB_ENV"
+
+      - name: Build, sign and notarize board DMG and update ZIP
+        env:
+          PIECE_NOTARY_KEY_ID: ${{ secrets.MACOS_NOTARY_KEY_ID }}
+          PIECE_NOTARY_ISSUER: ${{ secrets.MACOS_NOTARY_ISSUER_ID }}
         run: |
           ./prototype/install.sh --package \
             "$RUNNER_TEMP/peace-piece-macos-arm64.zip" \
@@ -36,3 +66,9 @@ jobs:
             gh release create "$GITHUB_REF_NAME" "${assets[@]}" --verify-tag --prerelease \
               --title "peace piece $GITHUB_REF_NAME" --generate-notes
           fi
+
+      - name: Remove signing material
+        if: always()
+        run: |
+          security delete-keychain "$RUNNER_TEMP/release.keychain-db" 2>/dev/null || true
+          rm -f "$RUNNER_TEMP/notary.p8"

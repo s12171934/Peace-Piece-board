@@ -32,6 +32,18 @@ version=$(plutil -extract CFBundleShortVersionString raw prototype/Info.plist)
 ./prototype/install.sh --package "/tmp/peace-piece-$version-apple-silicon.dmg" /tmp/peace-piece-macos-arm64.zip
 ```
 
+릴리스 워크플로는 앱과 DMG를 Developer ID로 서명하고 Apple 공증을 받은 뒤 공증 티켓을 붙인다. 공증 없이 ad hoc 서명만 한 DMG는 브라우저로 받으면 Gatekeeper가 열지 않는다. 저장소의 Actions secrets에 다음 값이 없으면 릴리스가 실패한다. [macOS 공증](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution)
+
+| secret | 값 |
+| --- | --- |
+| `MACOS_DEVELOPER_ID_P12` | Developer ID Application 인증서와 개인 키를 내보낸 .p12의 base64 |
+| `MACOS_DEVELOPER_ID_P12_PASSWORD` | .p12 암호 |
+| `MACOS_NOTARY_API_KEY` | App Store Connect API 키(.p8) 파일 내용 |
+| `MACOS_NOTARY_KEY_ID` | API 키 ID |
+| `MACOS_NOTARY_ISSUER_ID` | API 키 발급자 ID |
+
+로컬에서 같은 패키지를 만들려면 `PIECE_SIGN_IDENTITY`(키체인의 Developer ID 인증서 이름)와 `PIECE_NOTARY_KEY`(.p8 절대 경로) · `PIECE_NOTARY_KEY_ID` · `PIECE_NOTARY_ISSUER`를 지정해 `--package`를 실행한다. 지정하지 않으면 ad hoc 서명 패키지를 만든다. 강화된 런타임에서도 피스의 ad hoc 서명 `piece-runtime.dylib`을 불러오도록 [`prototype/piece.entitlements`](prototype/piece.entitlements)는 라이브러리 검증만 끈다. Developer ID로 서명한 보드는 같은 팀이 서명한 업데이트만 받는다.
+
 DMG를 열어 `piece.app`을 응용 프로그램 폴더에 복사한다. 이 프로토타입을 `~/Applications`에 설치했다면 보드를 종료하고 `./prototype/install.sh --install-dmg /절대/경로/파일.dmg`으로 DMG의 앱을 검증해 기존 위치에 설치할 수 있다.
 
 ## 장기 설계
