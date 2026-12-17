@@ -372,11 +372,15 @@ final class ShellStore: ObservableObject {
     }
 
     func updatePiece(_ piece: InstalledPiece) async {
-        guard installedPieces.contains(piece), !isPieceActive(piece.id), !hasEnabledBackgroundService(piece),
-              !isChangingInstallation(piece),
+        guard installedPieces.contains(piece), !isPieceActive(piece.id), !isChangingInstallation(piece),
               case let .available(revision, _)? = pieceUpdates[piece.id], let repository = repository(for: piece) else { return }
         pieceUpdates[piece.id] = .updating
         do {
+            if piece.revision.manifest.runtimeBackground == true {
+                // Once shutdown starts, finish it even if the automatic update loop is cancelled.
+                try await Task { try await backgroundServices.stop(piece.id) }.value
+                backgroundErrors[piece.id] = nil
+            }
             let replacement = try await Task.detached(priority: .userInitiated) { [installer] in
                 try installer.update(piece, from: repository, verified: revision)
             }.value
@@ -387,6 +391,7 @@ final class ShellStore: ObservableObject {
             }
             pieceUpdates[piece.id] = .current
         } catch {
+            if isEnabled(piece) { try? ensureBackgroundService(for: piece) }
             pieceUpdates[piece.id] = .failed(error.localizedDescription)
         }
     }
@@ -479,7 +484,7 @@ final class ShellStore: ObservableObject {
 
     private func applyDeferredPieceUpdate(_ id: String) {
         guard automaticPieceUpdates, !isPieceActive(id),
-              let piece = installedPieces.first(where: { $0.id == id }), !hasEnabledBackgroundService(piece),
+              let piece = installedPieces.first(where: { $0.id == id }),
               case .available? = pieceUpdates[id] else { return }
         Task { [weak self] in
             guard let self, self.automaticPieceUpdates else { return }
@@ -516,10 +521,6 @@ final class ShellStore: ObservableObject {
 
     func isChangingInstallation(_ piece: InstalledPiece) -> Bool {
         pieceUpdates[piece.id]?.changesInstallation == true || changingBackgroundServices.contains(piece.id)
-    }
-
-    func hasEnabledBackgroundService(_ piece: InstalledPiece) -> Bool {
-        piece.revision.manifest.runtimeBackground == true && isEnabled(piece)
     }
 
     func ensureBackgroundService(for piece: InstalledPiece) throws {

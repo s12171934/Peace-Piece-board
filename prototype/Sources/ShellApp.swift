@@ -433,14 +433,11 @@ private struct PieceManagementActions: View {
             HStack {
                 Text("새 버전 \(version.description) · \(revision.branch)").font(.callout)
                 Button("업데이트") { Task { await store.updatePiece(piece) } }.buttonStyle(.borderedProminent)
-                    .disabled(store.hasEnabledBackgroundService(piece) || store.isChangingInstallation(piece))
+                    .disabled(store.isChangingInstallation(piece))
                 checkButton
             }
-            if store.hasEnabledBackgroundService(piece) {
-                Text("피스를 끄면 백그라운드 작업이 종료되고 업데이트할 수 있습니다.").font(.callout)
-            }
         case .updating:
-            ProgressView("새 버전 검증 및 빌드 중").controlSize(.small)
+            ProgressView("피스 업데이트 중").controlSize(.small)
         case .removing:
             ProgressView("설치 해제 중").controlSize(.small)
         case .failed(let message):
