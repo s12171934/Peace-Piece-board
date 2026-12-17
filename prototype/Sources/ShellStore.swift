@@ -241,6 +241,7 @@ final class ShellStore: ObservableObject {
 
     @Published var page: ShellPage = .home
     private var activePieceID: String?
+    private var settingsRuntimes: [ObjectIdentifier: PieceRuntime] = [:]
 
     @Published var automaticPieceUpdates: Bool {
         didSet { defaults.set(automaticPieceUpdates, forKey: Key.automaticPieceUpdates) }
@@ -371,7 +372,7 @@ final class ShellStore: ObservableObject {
     }
 
     func updatePiece(_ piece: InstalledPiece) async {
-        guard installedPieces.contains(piece), activePieceID != piece.id, !hasEnabledBackgroundService(piece),
+        guard installedPieces.contains(piece), !isPieceActive(piece.id), !hasEnabledBackgroundService(piece),
               !isChangingInstallation(piece),
               case let .available(revision, _)? = pieceUpdates[piece.id], let repository = repository(for: piece) else { return }
         pieceUpdates[piece.id] = .updating
@@ -408,7 +409,7 @@ final class ShellStore: ObservableObject {
     }
 
     func uninstallPiece(_ piece: InstalledPiece) async {
-        guard installedPieces.contains(piece), activePieceID != piece.id, pieceUpdates[piece.id]?.isBusy != true,
+        guard installedPieces.contains(piece), !isPieceActive(piece.id), pieceUpdates[piece.id]?.isBusy != true,
               !isChangingInstallation(piece) else { return }
         pieceUpdates[piece.id] = .removing
         do {
@@ -453,8 +454,31 @@ final class ShellStore: ObservableObject {
         if let previous, previous != id { applyDeferredPieceUpdate(previous) }
     }
 
+    func trackSettingsRuntime(_ runtime: PieceRuntime) {
+        settingsRuntimes[ObjectIdentifier(runtime)] = runtime
+    }
+
+    func takeSettingsRuntime(for id: String) -> PieceRuntime? {
+        guard let key = settingsRuntimes.first(where: { $0.value.pieceID == id })?.key else { return nil }
+        return settingsRuntimes.removeValue(forKey: key)
+    }
+
+    func closeSettingsRuntime(_ runtime: PieceRuntime) {
+        guard settingsRuntimes.removeValue(forKey: ObjectIdentifier(runtime)) != nil else { return }
+        runtime.close()
+        applyDeferredPieceUpdate(runtime.pieceID)
+    }
+
+    func closeSettingsRuntimes() {
+        for runtime in Array(settingsRuntimes.values) { closeSettingsRuntime(runtime) }
+    }
+
+    private func isPieceActive(_ id: String) -> Bool {
+        activePieceID == id || settingsRuntimes.values.contains { $0.pieceID == id }
+    }
+
     private func applyDeferredPieceUpdate(_ id: String) {
-        guard automaticPieceUpdates, id != activePieceID,
+        guard automaticPieceUpdates, !isPieceActive(id),
               let piece = installedPieces.first(where: { $0.id == id }), !hasEnabledBackgroundService(piece),
               case .available? = pieceUpdates[id] else { return }
         Task { [weak self] in

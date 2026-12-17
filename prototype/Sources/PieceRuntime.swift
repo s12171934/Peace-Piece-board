@@ -155,7 +155,7 @@ struct PieceRuntimeSurface: NSViewRepresentable {
     func updateNSView(_ nsView: PieceSurfaceContainer, context: Context) { runtime.applyTheme(theme) }
 
     static func dismantleNSView(_ nsView: PieceSurfaceContainer, coordinator: ()) {
-        nsView.surface.removeFromSuperview()
+        if nsView.surface.superview === nsView { nsView.surface.removeFromSuperview() }
     }
 
     /// Never propose less than the piece's Auto Layout minimum; take all extra space otherwise.
