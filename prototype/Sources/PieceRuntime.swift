@@ -1,5 +1,4 @@
 import AppKit
-import Darwin
 import SwiftUI
 
 enum PieceRuntimeError: LocalizedError {
@@ -30,39 +29,24 @@ struct PieceTheme: Encodable, Equatable {
 
 @MainActor
 final class PieceRuntime {
-    private typealias Version = @convention(c) () -> UInt32
-    private typealias Identifier = @convention(c) () -> UnsafePointer<CChar>?
-    private typealias Start = @convention(c) (UnsafePointer<CChar>) -> UInt64
     private typealias GetView = @convention(c) (UInt64) -> UnsafeMutableRawPointer?
-    private typealias Stop = @convention(c) (UInt64) -> Void
     private typealias UpdateTheme = @convention(c) (UInt64, UnsafePointer<CChar>) -> Void
 
     let pieceID: String
     let title: String
     let surface: NSView
-    private let library: UnsafeMutableRawPointer
-    private let stop: Stop
+    private var library: PieceRuntimeLibrary?
+    private let stop: PieceRuntimeLibrary.Stop
     private let getSettingsView: GetView?
     private let updateTheme: UpdateTheme?
     private var session: UInt64
     private var lastTheme: PieceTheme?
 
     init(piece: InstalledPiece, libraryURL: URL, dataDirectory: URL) throws {
-        // Objective-C classes and pending module callbacks can outlive the mounted view.
-        guard let library = dlopen(libraryURL.path, RTLD_NOW | RTLD_LOCAL | RTLD_NODELETE) else {
-            throw PieceRuntimeError.incompatibleLibrary
-        }
-        var started = false
-        defer { if !started { dlclose(library) } }
-
-        guard let versionSymbol = dlsym(library, "peace_piece_runtime_version"),
-              unsafeBitCast(versionSymbol, to: Version.self)() == 1,
-              let idSymbol = dlsym(library, "peace_piece_runtime_id"),
-              let id = unsafeBitCast(idSymbol, to: Identifier.self)(),
-              String(validatingCString: id) == piece.id,
-              let startSymbol = dlsym(library, "peace_piece_runtime_start"),
-              let viewSymbol = dlsym(library, "peace_piece_runtime_view"),
-              let stopSymbol = dlsym(library, "peace_piece_runtime_stop")
+        guard let library = PieceRuntimeLibrary(path: libraryURL.path, pieceID: piece.id),
+              let legacyStart = library.symbol("start"),
+              let viewSymbol = library.symbol("view"),
+              let stopSymbol = library.symbol("stop")
         else { throw PieceRuntimeError.incompatibleLibrary }
 
         do {
@@ -70,8 +54,9 @@ final class PieceRuntime {
         } catch {
             throw PieceRuntimeError.unavailableDataDirectory
         }
-        let start = unsafeBitCast(startSymbol, to: Start.self)
-        let stop = unsafeBitCast(stopSymbol, to: Stop.self)
+        let clientStart = piece.revision.manifest.runtimeBackground == true ? library.symbol("client_start") : nil
+        let start = unsafeBitCast(clientStart ?? legacyStart, to: PieceRuntimeLibrary.Start.self)
+        let stop = unsafeBitCast(stopSymbol, to: PieceRuntimeLibrary.Stop.self)
         let session = dataDirectory.path.withCString(start)
         guard session != 0 else { throw PieceRuntimeError.startupFailed }
         guard let pointer = unsafeBitCast(viewSymbol, to: GetView.self)(session),
@@ -85,10 +70,9 @@ final class PieceRuntime {
         surface = view
         self.library = library
         self.stop = stop
-        getSettingsView = dlsym(library, "peace_piece_runtime_settings_view").map { unsafeBitCast($0, to: GetView.self) }
-        updateTheme = dlsym(library, "peace_piece_runtime_update_theme").map { unsafeBitCast($0, to: UpdateTheme.self) }
+        getSettingsView = library.symbol("settings_view").map { unsafeBitCast($0, to: GetView.self) }
+        updateTheme = library.symbol("update_theme").map { unsafeBitCast($0, to: UpdateTheme.self) }
         self.session = session
-        started = true
     }
 
     func applyTheme(_ theme: PieceTheme) {
@@ -112,7 +96,7 @@ final class PieceRuntime {
         let activeSession = session
         session = 0
         stop(activeSession)
-        dlclose(library)
+        library = nil
     }
 }
 

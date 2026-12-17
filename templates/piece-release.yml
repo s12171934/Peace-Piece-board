@@ -42,7 +42,11 @@ jobs:
           [[ -f "$library" ]] || { echo "::error::cdylib 빌드 결과를 찾을 수 없습니다."; exit 1; }
           cp "$library" "$ASSET"
           codesign --force --sign - --timestamp=none "$ASSET"
-          for symbol in version id start view stop; do
+          symbols=(version id start view stop)
+          if jq -e '.runtimeBackground == true' piece.json >/dev/null; then
+            symbols+=(background_start background_stop)
+          fi
+          for symbol in "${symbols[@]}"; do
             nm -gU "$ASSET" | grep -q " _peace_piece_runtime_$symbol\$" || { echo "::error::_peace_piece_runtime_$symbol 이 없습니다."; exit 1; }
           done
 

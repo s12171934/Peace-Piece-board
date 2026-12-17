@@ -11,6 +11,7 @@ struct PieceManifest: Codable, Equatable, Sendable {
     let runtimeRelease: PieceReleaseDownload?
     let runtimeBuild: PieceSourceBuild?
     let runtimeSettings: Bool?
+    let runtimeBackground: Bool?
     let presentation: PiecePresentation?
 
     var isValid: Bool {
@@ -279,7 +280,7 @@ struct PieceInstaller: Sendable {
             do {
                 guard let repository else { throw PieceReleaseDownload.ReleaseError.unsupportedHost }
                 try release.download(repository: repository, version: version, token: token, in: staging, to: runtime)
-                try verifyRuntime(runtime, in: staging, needsSettings: manifest.runtimeSettings == true)
+                try verifyRuntime(runtime, in: staging, manifest: manifest)
                 return .release
             } catch {
                 releaseError = error
@@ -291,7 +292,7 @@ struct PieceInstaller: Sendable {
         }
         do {
             try sourceBuild.build(from: archive, in: staging, to: runtime)
-            try verifyRuntime(runtime, in: staging, needsSettings: manifest.runtimeSettings == true)
+            try verifyRuntime(runtime, in: staging, manifest: manifest)
         } catch {
             guard let releaseError else { throw error }
             throw PieceRuntimeFallbackError(release: releaseError, source: error)
@@ -299,7 +300,7 @@ struct PieceInstaller: Sendable {
         return .source
     }
 
-    private func verifyRuntime(_ runtime: URL, in staging: URL, needsSettings: Bool) throws {
+    private func verifyRuntime(_ runtime: URL, in staging: URL, manifest: PieceManifest) throws {
         _ = try run("/usr/bin/codesign", ["--verify", "--strict", runtime.path], in: staging, onFailure: .invalidRuntime)
         let architectures = try run("/usr/bin/lipo", ["-archs", runtime.path], in: staging, onFailure: .invalidRuntime)
         guard String(decoding: architectures, as: UTF8.self).split(whereSeparator: \.isWhitespace).contains("arm64") else {
@@ -308,7 +309,9 @@ struct PieceInstaller: Sendable {
         let data = try run("/usr/bin/nm", ["-arch", "arm64", "-gU", runtime.path], in: staging, onFailure: .invalidRuntime)
         let symbols = Set(String(decoding: data, as: UTF8.self).split(whereSeparator: \.isNewline)
             .compactMap { $0.split(whereSeparator: \.isWhitespace).last.map(String.init) })
-        let required = ["version", "id", "start", "view", "stop"] + (needsSettings ? ["settings_view"] : [])
+        var required = ["version", "id", "start", "view", "stop"]
+        if manifest.runtimeSettings == true { required.append("settings_view") }
+        if manifest.runtimeBackground == true { required += ["background_start", "background_stop"] }
         guard required.allSatisfy({ symbols.contains("_peace_piece_runtime_\($0)") }) else {
             throw PieceInstallError.invalidRuntime
         }

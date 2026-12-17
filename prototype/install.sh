@@ -121,7 +121,7 @@ build_bundle() {
     local core_sources=("$root/../shared/Sources/PeacePieceCore/"*.swift)
     (( ${#sources[@]} && ${#core_sources[@]} )) || fail 'Swift 소스가 없습니다.'
 
-    mkdir -p "$staged/Contents/MacOS" "$staged/Contents/Resources"
+    mkdir -p "$staged/Contents/MacOS" "$staged/Contents/Resources" "$staged/Contents/Helpers"
     cp "$root/Info.plist" "$staged/Contents/Info.plist"
     cp "$root/Resources/AppIcon.icns" "$staged/Contents/Resources/"
 
@@ -133,13 +133,17 @@ build_bundle() {
         -module-name "$executable" -framework AppKit -framework SwiftUI \
         -I "$work" "$work/PeacePieceCore.o" \
         "${sources[@]}" -o "$staged/Contents/MacOS/$executable" || fail 'Swift 빌드에 실패했습니다. 위의 컴파일러 메시지를 확인해 주세요.'
+    local helper="$staged/Contents/Helpers/piece-background"
+    xcrun --sdk macosx swiftc -parse-as-library -target arm64-apple-macosx14.0 \
+        "$root/Background/PieceBackgroundHost.swift" "$root/Sources/PieceRuntimeLibrary.swift" \
+        -o "$helper" || fail '백그라운드 실행 도구 빌드에 실패했습니다.'
+    local signing=(--force --sign - --timestamp=none)
     if [[ -n $sign_identity ]]; then
         # 공증에는 강화된 런타임이 필요하다. 피스의 ad hoc 서명 dylib을 불러오도록 라이브러리 검증만 끈다.
-        codesign --force --options runtime --timestamp --entitlements "$root/piece.entitlements" \
-            --sign "$sign_identity" "$staged" || fail 'Developer ID 서명에 실패했습니다.'
-    else
-        codesign --force --sign - --timestamp=none "$staged" || fail '로컬 서명에 실패했습니다.'
+        signing=(--force --options runtime --timestamp --entitlements "$root/piece.entitlements" --sign "$sign_identity")
     fi
+    codesign "${signing[@]}" "$helper" || fail '백그라운드 실행 도구 서명에 실패했습니다.'
+    codesign "${signing[@]}" "$staged" || fail '보드 앱 서명에 실패했습니다.'
 }
 
 # 공증을 요청하고 Apple이 승인했는지 확인한다. notarytool은 거절돼도 0으로 끝날 수 있다.
