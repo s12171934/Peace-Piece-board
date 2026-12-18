@@ -1,18 +1,63 @@
 import AVFoundation
 import CryptoKit
+import PeacePieceCore
 import SwiftUI
 import WebKit
+
+/// Web pieces the board has opened and not closed. Leaving a piece keeps its web view, so the
+/// piece resumes where it was when it is opened again. Closing, turning off, updating or
+/// removing the piece, or quitting the app ends the session.
+@MainActor
+final class WebPieceSessions {
+    private struct Session {
+        let folder: URL
+        let version: PieceVersion
+        let controller: PieceWebController
+    }
+
+    private var sessions: [String: Session] = [:]
+
+    fileprivate func controller(for piece: WebPiece) -> PieceWebController? {
+        guard let session = sessions[piece.id] else { return nil }
+        guard session.folder == piece.folder, session.version == piece.version else {
+            close(piece.id)
+            return nil
+        }
+        return session.controller
+    }
+
+    fileprivate func open(_ piece: WebPiece, rules: WKContentRuleList, settings: [String: Bool]) -> PieceWebController {
+        if let controller = controller(for: piece) { return controller }
+        let controller = PieceWebController(piece: piece, rules: rules, settings: settings)
+        sessions[piece.id] = Session(folder: piece.folder, version: piece.version, controller: controller)
+        return controller
+    }
+
+    func close(_ id: String) {
+        guard let session = sessions.removeValue(forKey: id) else { return }
+        session.controller.stop()
+    }
+
+    /// Ends sessions of pieces that were removed, turned off or replaced by another version.
+    func retain(_ pieces: [WebPiece]) {
+        for id in Array(sessions.keys) {
+            guard let piece = pieces.first(where: { $0.id == id }) else { close(id); continue }
+            _ = controller(for: piece)
+        }
+    }
+}
 
 struct WebPieceScreen: View {
     let piece: WebPiece
     let settings: [String: Bool]
-    @State private var rules: WKContentRuleList?
+    let sessions: WebPieceSessions
+    @State private var controller: PieceWebController?
     @State private var errorMessage: String?
 
     var body: some View {
         Group {
-            if let rules {
-                PieceWebView(piece: piece, rules: rules, settings: settings)
+            if let controller {
+                PieceWebView(controller: controller, settings: settings)
                     .ignoresSafeArea(.container, edges: [.horizontal, .bottom])
             } else if let errorMessage {
                 ContentUnavailableView("피스를 열 수 없습니다", systemImage: "exclamationmark.triangle", description: Text(errorMessage))
@@ -21,13 +66,19 @@ struct WebPieceScreen: View {
             }
         }
         .task {
+            if let existing = sessions.controller(for: piece) {
+                controller = existing
+                return
+            }
             do {
                 let rules = WebPieceContentRules(piece: piece)
-                self.rules = try await WKContentRuleListStore.default().compileContentRuleList(
+                let compiled = try await WKContentRuleListStore.default().compileContentRuleList(
                     forIdentifier: rules.identifier,
                     encodedContentRuleList: rules.json
                 )
+                guard let compiled else { throw CancellationError() }
                 Self.activatePlaybackAudioSession()
+                controller = sessions.open(piece, rules: compiled, settings: settings)
             } catch {
                 errorMessage = error.localizedDescription
             }
@@ -70,12 +121,12 @@ struct WebPieceContentRules {
 }
 
 private struct PieceWebView: UIViewControllerRepresentable {
-    let piece: WebPiece
-    let rules: WKContentRuleList
+    let controller: PieceWebController
     let settings: [String: Bool]
 
     func makeUIViewController(context: Context) -> PieceWebController {
-        PieceWebController(piece: piece, rules: rules, settings: settings)
+        controller.updateSettings(settings)
+        return controller
     }
 
     func updateUIViewController(_ controller: PieceWebController, context: Context) {
@@ -83,7 +134,7 @@ private struct PieceWebView: UIViewControllerRepresentable {
     }
 }
 
-private final class PieceWebController: UIViewController, WKNavigationDelegate {
+fileprivate final class PieceWebController: UIViewController, WKNavigationDelegate {
     private let piece: WebPiece
     private let webView: WKWebView
     private var settings: [String: Bool]
@@ -145,6 +196,14 @@ private final class PieceWebController: UIViewController, WKNavigationDelegate {
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         sendPosture()
         publishSettings()
+    }
+
+    /// Ends the piece's page, stopping its media and scripts, when the session closes.
+    func stop() {
+        webView.navigationDelegate = nil
+        webView.stopLoading()
+        webView.pauseAllMediaPlayback(completionHandler: nil)
+        webView.loadHTMLString("", baseURL: nil)
     }
 
     func updateSettings(_ settings: [String: Bool]) {

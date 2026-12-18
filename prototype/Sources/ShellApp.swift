@@ -138,7 +138,6 @@ private extension View {
 private struct ShellView: View {
     @EnvironmentObject private var store: ShellStore
     @Environment(\.colorScheme) private var scheme
-    @LocalState private var activeRuntime: PieceRuntime?
     @LocalState private var showsOpenPieceSettings = false
     @LocalState private var settingsTarget: String?
     @LocalState private var runtimeError: String?
@@ -152,6 +151,7 @@ private struct ShellView: View {
             background: palette.hex(for: .dominant), secondary: palette.hex(for: .secondary),
             accent: palette.hex(for: .accent)
         )
+        let activeRuntime = store.activeRuntime
         HStack(spacing: 0) {
             sidebar(colors)
             if let runtime = activeRuntime, !showsOpenPieceSettings {
@@ -164,9 +164,7 @@ private struct ShellView: View {
                                 .labelStyle(.iconOnly)
                             Button("끄기") {
                                 Task {
-                                    if await store.setEnabled(false, for: piece) {
-                                        if activeRuntime?.pieceID == piece.id { closePiece() }
-                                    } else {
+                                    if !(await store.setEnabled(false, for: piece)) {
                                         runtimeError = store.backgroundErrors[piece.id]
                                     }
                                 }
@@ -174,6 +172,7 @@ private struct ShellView: View {
                             .disabled(store.isChangingInstallation(piece))
                         }
                         Button("닫기", action: closePiece)
+                            .help("피스를 종료합니다. 다른 화면으로 옮기기만 하면 작업 상태가 유지됩니다.")
                     }
                     .padding(16)
                     PieceRuntimeSurface(runtime: runtime, theme: theme)
@@ -199,10 +198,15 @@ private struct ShellView: View {
         }
         .toolbarBackground(colors.panel.fill, for: .windowToolbar)
         .toolbarBackground(.visible, for: .windowToolbar)
-        .onDisappear(perform: closeRuntimes)
-        .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in closeRuntimes() }
+        .onDisappear(perform: store.closeAllRuntimes)
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
+            store.closeAllRuntimes()
+        }
         .onChange(of: store.page) { _, page in
-            if page != .settings || !showsOpenPieceSettings { closePiece() }
+            if page != .settings || !showsOpenPieceSettings { hidePiece() }
+        }
+        .onChange(of: store.activePieceID) { _, id in
+            if id == nil { showsOpenPieceSettings = false }
         }
         .task(id: store.automaticPieceUpdates) { await store.runAutomaticPieceUpdates() }
         .alert("피스 오류", isPresented: Binding(
@@ -219,7 +223,7 @@ private struct ShellView: View {
             HStack {
                 Text(store.page.title).font(.largeTitle.bold())
                 Spacer()
-                if showsOpenPieceSettings, let runtime = activeRuntime {
+                if showsOpenPieceSettings, let runtime = store.activeRuntime {
                     Button("\(runtime.title) 돌아가기", systemImage: "chevron.backward") {
                         showsOpenPieceSettings = false
                     }
@@ -291,11 +295,9 @@ private struct ShellView: View {
                 ForEach(store.installedPieces) { piece in
                     PieceSettingsCard(
                         piece: piece, colors: colors, theme: theme,
-                        activeRuntime: activeRuntime?.pieceID == piece.id ? activeRuntime : nil,
+                        activeRuntime: store.openRuntimes[piece.id],
                         loadRuntime: loadRuntime
-                    ) {
-                        if activeRuntime?.pieceID == piece.id { closePiece() }
-                    }
+                    )
                     .id(piece.id)
                 }
             }
@@ -305,12 +307,13 @@ private struct ShellView: View {
     private func sidebar(_ colors: ShellColors) -> some View {
         let visiblePieces = store.installedPieces.filter { store.isEnabled($0) && store.showsInSidebar($0) }
         let collapsed = store.sidebarCollapsed
+        let activeRuntime = store.activeRuntime
         let showsPiece = activeRuntime != nil && !showsOpenPieceSettings
         return ScrollView {
             VStack(alignment: .leading, spacing: 5) {
                 ForEach(store.menuOrder) { page in
                     sidebarButton(page.title, icon: page.systemImage, selected: !showsPiece && page == store.page, colors: colors) {
-                        closePiece()
+                        hidePiece()
                         store.page = page
                     }
                 }
@@ -355,25 +358,22 @@ private struct ShellView: View {
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
+    /// Shows a piece, resuming it if it is already open. The piece shown before stays open, hidden.
     private func openPiece(_ piece: InstalledPiece) {
-        if activeRuntime?.pieceID == piece.id {
-            showsOpenPieceSettings = false
-            return
-        }
+        showsOpenPieceSettings = false
+        if store.activePieceID == piece.id { return }
         do {
             guard store.isEnabled(piece) else { throw PieceRuntimeError.disabled }
             guard !store.isChangingInstallation(piece) else { throw PieceRuntimeError.installationInProgress }
-            let runtime = try store.takeSettingsRuntime(for: piece.id) ?? loadRuntime(piece)
-            closePiece()
-            activeRuntime = runtime
-            store.setActivePiece(runtime.pieceID)
+            let runtime = try store.openRuntimes[piece.id] ?? store.takeSettingsRuntime(for: piece.id) ?? loadRuntime(piece)
+            store.showRuntime(runtime)
         } catch {
             runtimeError = error.localizedDescription
         }
     }
 
     private func showSettings(for piece: InstalledPiece) {
-        showsOpenPieceSettings = activeRuntime?.pieceID == piece.id
+        showsOpenPieceSettings = store.activePieceID == piece.id
         store.page = .settings
         settingsTarget = piece.id
     }
@@ -385,17 +385,16 @@ private struct ShellView: View {
         return try PieceRuntime(piece: piece, libraryURL: location.library, dataDirectory: location.data)
     }
 
-    private func closeRuntimes() {
-        store.closeSettingsRuntimes()
-        closePiece()
+    /// Leaves the shown piece running so its work is still there when it is opened again.
+    private func hidePiece() {
+        showsOpenPieceSettings = false
+        store.hideActivePiece()
     }
 
+    /// Stops the shown piece.
     private func closePiece() {
         showsOpenPieceSettings = false
-        guard activeRuntime != nil else { return }
-        activeRuntime?.close()
-        activeRuntime = nil
-        store.setActivePiece(nil)
+        if let id = store.activePieceID { store.closeRuntime(for: id) }
     }
 }
 
@@ -468,7 +467,6 @@ private struct PieceSettingsCard: View {
     let theme: PieceTheme
     let activeRuntime: PieceRuntime?
     let loadRuntime: (InstalledPiece) throws -> PieceRuntime
-    let onDisable: () -> Void
 
     var body: some View {
         let presentation = store.presentation(for: piece)
@@ -480,9 +478,7 @@ private struct PieceSettingsCard: View {
             Toggle("피스 켜기", isOn: Binding(
                 get: { store.isEnabled(piece) },
                 set: { enabled in
-                    Task {
-                        if await store.setEnabled(enabled, for: piece), !enabled { onDisable() }
-                    }
+                    Task { await store.setEnabled(enabled, for: piece) }
                 }
             ))
             .disabled(store.isChangingInstallation(piece))
@@ -594,7 +590,7 @@ private struct PieceModuleSettings: View {
             let ownsRuntime = activeRuntime == nil
             do {
                 let surface = try runtime.settingsView()
-                if ownsRuntime { store.trackSettingsRuntime(runtime) }
+                if ownsRuntime { store.trackSettingsRuntime(runtime) } else { store.beginSettingsView(of: piece.id) }
                 session = Session(runtime: runtime, surface: surface, ownsRuntime: ownsRuntime)
                 errorMessage = nil
             } catch {
@@ -610,7 +606,11 @@ private struct PieceModuleSettings: View {
         guard let session else { return }
         session.surface.removeFromSuperview()
         self.session = nil
-        if session.ownsRuntime { store.closeSettingsRuntime(session.runtime) }
+        if session.ownsRuntime {
+            store.closeSettingsRuntime(session.runtime)
+        } else {
+            store.endSettingsView(of: piece.id)
+        }
     }
 }
 

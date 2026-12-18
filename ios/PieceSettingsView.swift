@@ -51,6 +51,7 @@ struct OpenedWebPiece: View {
     @Environment(\.dismiss) private var dismiss
     let piece: WebPiece
     let preferences: PiecePreferences
+    let sessions: WebPieceSessions
 
     var body: some View {
         NavigationStack {
@@ -58,8 +59,17 @@ struct OpenedWebPiece: View {
                 .navigationTitle(piece.title)
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
+                    // Going back to the board keeps the piece running; Close ends it.
                     ToolbarItem(placement: .topBarLeading) {
-                        Button("닫기") { dismiss() }
+                        Button("보드", systemImage: "chevron.down") { dismiss() }
+                            .accessibilityHint("피스를 열어 둔 채 보드로 돌아갑니다.")
+                    }
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button("닫기") {
+                            dismiss()
+                            sessions.close(piece.id)
+                        }
+                        .accessibilityHint("피스를 종료합니다. 작업 상태가 사라집니다.")
                     }
                     ToolbarItem(placement: .topBarTrailing) {
                         NavigationLink {
@@ -78,7 +88,7 @@ struct OpenedWebPiece: View {
     }
 
     @ViewBuilder private var pieceScreen: some View {
-        let screen = WebPieceScreen(piece: piece, settings: preferences.webSettings(for: piece))
+        let screen = WebPieceScreen(piece: piece, settings: preferences.webSettings(for: piece), sessions: sessions)
         if #available(iOS 27.1, *) {
             // Keep the board controls above the piece so the side bar cannot narrow its viewport.
             screen.toolbarVerticalBehavior(.disabled)

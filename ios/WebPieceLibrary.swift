@@ -87,6 +87,8 @@ struct WebPiece: Identifiable, Sendable {
     var icon: String { manifest.presentation?.sidebar?.icon ?? "puzzlepiece.extension" }
     var webRoot: URL { folder.appending(path: "web", directoryHint: .isDirectory) }
     var entryPoint: URL { folder.appending(path: manifest.ios.web.entryPoint, directoryHint: .notDirectory) }
+    /// Changes when the installed files of the piece change, which ends its open session.
+    var sessionKey: String { "\(id)|\(folder.path)|\(version)" }
 }
 
 enum WebPieceError: LocalizedError {

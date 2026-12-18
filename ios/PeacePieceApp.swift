@@ -45,6 +45,7 @@ private struct BoardView: View {
     @State private var pendingRemoval: WebPiece?
     @State private var accessRepository: GitHubPieceRepository?
     @State private var errorMessage: String?
+    @State private var sessions = WebPieceSessions()
     private let library = WebPieceLibrary()
     private let source = GitHubPieceSource()
     private let credentials = GitHubRepositoryCredentials()
@@ -79,7 +80,12 @@ private struct BoardView: View {
         .preferredColorScheme(appearance.scheme)
         .task { await initializeBoard() }
         .fullScreenCover(item: $opened) { piece in
-            OpenedWebPiece(piece: piece, preferences: preferences)
+            OpenedWebPiece(piece: piece, preferences: preferences, sessions: sessions)
+        }
+        // Opened pieces stay alive while the board shows other screens; end the ones that were
+        // removed, turned off or replaced by another version.
+        .onChange(of: pieces.filter { preferences.isEnabled($0) }.map(\.sessionKey)) {
+            sessions.retain(pieces.filter { preferences.isEnabled($0) })
         }
         .sheet(item: $accessRepository) { repository in
             GitHubRepositoryAccess(repository: repository) { revisions[repository] = nil }

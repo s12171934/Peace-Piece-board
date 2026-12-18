@@ -240,8 +240,13 @@ final class ShellStore: ObservableObject {
     @Published private var palettes: [PaletteVariant: ThemePalette]
 
     @Published var page: ShellPage = .home
-    private var activePieceID: String?
+    /// The piece shown in the main area. Other open pieces keep running, hidden, so their work survives switching.
+    @Published private(set) var activePieceID: String?
+    /// Pieces opened in the main area that have not been closed, keyed by piece ID.
+    @Published private(set) var openRuntimes: [String: PieceRuntime] = [:]
     private var settingsRuntimes: [ObjectIdentifier: PieceRuntime] = [:]
+    /// Pieces whose module settings currently show a surface of an open runtime.
+    private var settingsViewers: [String: Int] = [:]
 
     @Published var automaticPieceUpdates: Bool {
         didSet { defaults.set(automaticPieceUpdates, forKey: Key.automaticPieceUpdates) }
@@ -374,6 +379,7 @@ final class ShellStore: ObservableObject {
     func updatePiece(_ piece: InstalledPiece) async {
         guard installedPieces.contains(piece), !isPieceActive(piece.id), !isChangingInstallation(piece),
               case let .available(revision, _)? = pieceUpdates[piece.id], let repository = repository(for: piece) else { return }
+        closeRuntime(for: piece.id)
         pieceUpdates[piece.id] = .updating
         do {
             if piece.revision.manifest.runtimeBackground == true {
@@ -416,6 +422,7 @@ final class ShellStore: ObservableObject {
     func uninstallPiece(_ piece: InstalledPiece) async {
         guard installedPieces.contains(piece), !isPieceActive(piece.id), pieceUpdates[piece.id]?.isBusy != true,
               !isChangingInstallation(piece) else { return }
+        closeRuntime(for: piece.id)
         pieceUpdates[piece.id] = .removing
         do {
             if piece.revision.manifest.runtimeBackground == true { try await backgroundServices.stop(piece.id) }
@@ -453,9 +460,46 @@ final class ShellStore: ObservableObject {
         }
     }
 
-    func setActivePiece(_ id: String?) {
+    var activeRuntime: PieceRuntime? { activePieceID.flatMap { openRuntimes[$0] } }
+
+    /// Shows an open runtime in the main area; the previously shown piece stays open, hidden.
+    func showRuntime(_ runtime: PieceRuntime) {
+        openRuntimes[runtime.pieceID] = runtime
+        setActivePiece(runtime.pieceID)
+    }
+
+    /// Hides the shown piece without stopping it.
+    func hideActivePiece() {
+        setActivePiece(nil)
+    }
+
+    /// Stops an open piece. Its work is lost, so only Close, turning the piece off, updating or
+    /// uninstalling it and quitting the board call this.
+    func closeRuntime(for id: String) {
+        guard let runtime = openRuntimes.removeValue(forKey: id) else { return }
+        if activePieceID == id { activePieceID = nil }
+        runtime.close()
+        applyDeferredPieceUpdate(id)
+    }
+
+    func closeAllRuntimes() {
+        closeSettingsRuntimes()
+        for id in Array(openRuntimes.keys) { closeRuntime(for: id) }
+    }
+
+    func beginSettingsView(of id: String) {
+        settingsViewers[id, default: 0] += 1
+    }
+
+    func endSettingsView(of id: String) {
+        guard let count = settingsViewers[id] else { return }
+        settingsViewers[id] = count > 1 ? count - 1 : nil
+        applyDeferredPieceUpdate(id)
+    }
+
+    private func setActivePiece(_ id: String?) {
         let previous = activePieceID
-        activePieceID = id
+        if previous != id { activePieceID = id }
         if let previous, previous != id { applyDeferredPieceUpdate(previous) }
     }
 
@@ -478,8 +522,10 @@ final class ShellStore: ObservableObject {
         for runtime in Array(settingsRuntimes.values) { closeSettingsRuntime(runtime) }
     }
 
+    /// A piece is active while it is on screen. A hidden open piece does not block an update:
+    /// the update closes it first.
     private func isPieceActive(_ id: String) -> Bool {
-        activePieceID == id || settingsRuntimes.values.contains { $0.pieceID == id }
+        activePieceID == id || settingsViewers[id] != nil || settingsRuntimes.values.contains { $0.pieceID == id }
     }
 
     private func applyDeferredPieceUpdate(_ id: String) {
@@ -515,7 +561,10 @@ final class ShellStore: ObservableObject {
             return false
         }
         pieceEnabled[piece.id] = enabled
-        if !enabled { applyDeferredPieceUpdate(piece.id) }
+        if !enabled {
+            closeRuntime(for: piece.id)
+            applyDeferredPieceUpdate(piece.id)
+        }
         return true
     }
 
